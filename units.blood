@@ -28,9 +28,9 @@ pub fn base_stats(kind: u64) -> Stats {
         // Grunt: average at everything.
         0 => Stats { hp: 100.0, damage: 10.0, rate: 1.0, range: 0.4, speed: 4.0, size: 0.5 },
         // Runner: quick and fragile.
-        1 => Stats { hp: 60.0, damage: 7.0, rate: 1.6, range: 0.4, speed: 8.0, size: 0.4 },
+        1 => Stats { hp: 75.0, damage: 8.0, rate: 1.6, range: 0.4, speed: 8.0, size: 0.4 },
         // Brute: slow, tough, heavy hits.
-        2 => Stats { hp: 260.0, damage: 24.0, rate: 0.7, range: 0.6, speed: 2.6, size: 0.8 },
+        2 => Stats { hp: 230.0, damage: 21.0, rate: 0.7, range: 0.6, speed: 2.6, size: 0.8 },
         // Archer: hits from far away, dies quickly.
         3 => Stats { hp: 45.0, damage: 9.0, rate: 0.8, range: 14.0, speed: 3.6, size: 0.42 },
         // The enemy, in the order they join. Raider and Spitter are there from the start.
@@ -50,6 +50,29 @@ pub fn base_stats(kind: u64) -> Stats {
         _ => Stats { hp: 1500.0, damage: 60.0, rate: 0.7, range: 1.2, speed: 2.6, size: 1.7 },
     }
 }
+
+/// How well one type fights another, as a multiplier on every hit. Each player type is strong
+/// against two enemy types and weak against two, and every enemy type has one that beats it.
+pub fn edge(kind: u64, foe: u64) -> f32 {
+    match (kind, foe) {
+        // Grunts hold a line against anything quick, and get thrown about by giants.
+        (0, 6) | (0, 9) => STRONG,
+        (0, 7) | (0, 11) => WEAK,
+        // Runners catch shooters, and bounce off solid ranks.
+        (1, 5) | (1, 10) => STRONG,
+        (1, 4) | (1, 8) => WEAK,
+        // Brutes smash ranks and shields, and swing too slowly for quick ones.
+        (2, 4) | (2, 8) => STRONG,
+        (2, 6) | (2, 9) => WEAK,
+        // Archers bring down giants. Shields stop arrows, and Hounds dodge them.
+        (3, 7) | (3, 11) => STRONG,
+        (3, 8) | (3, 6) => WEAK,
+        _ => 1.0,
+    }
+}
+
+pub const STRONG: f32 = 2.0
+pub const WEAK: f32 = 0.5
 
 /// How much a unit is worth in a fight. Toughness times damage per second is what wins an even
 /// melee, so its square root is the base; reach and speed add to it.

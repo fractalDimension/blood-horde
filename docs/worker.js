@@ -14,7 +14,7 @@ self.onmessage = ({ data }) => {
     if (game) blood.bh_free(game);
     floats(data.save.length).set(data.save);
     game = blood.bh_load(data.seed, buf, data.save.length);
-    for (const s of data.squads) blood.bh_place(game, s.species, s.goal, s.x, s.z);
+    for (const s of data.squads) blood.bh_reshape(game, blood.bh_place(game, s.species, s.goal, s.x, s.z), s.shape);
     run = data.run;
   }
   const n = blood.bh_trial(game, data.trial, buf, LEN);

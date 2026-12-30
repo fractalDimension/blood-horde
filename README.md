@@ -37,6 +37,21 @@ Needs Blood 0.0.28 and `wasm-ld`. After editing a `.blood` file:
 
     blood check && blood test && ./build.sh
 
+## Waves and matchups
+
+`wave_groups` (`game.blood`) picks each round's mix: a leading type that changes every round and one
+to three others, each bunched in its own part of the field. `edge` (`units.blood`) says who beats whom:
+
+| Unit | Hits twice as hard | Hits half as hard |
+|---|---|---|
+| Grunt | Hound, Berserker | Ogre, Warlord |
+| Runner | Spitter, Hexer | Raider, Shieldback |
+| Brute | Raider, Shieldback | Hound, Berserker |
+| Archer | Ogre, Warlord | Shieldback, Hound |
+
+Squads scatter loosely around their center and may overlap, as long as the centers are `SQUAD_GAP`
+apart. `BUDGET`, `FIRST_WAVE` and `wave_damage` set the difficulty.
+
 ## Species
 
 When a bloodline's average genes drift far enough from its species (`NEW_SPECIES_AT` in
