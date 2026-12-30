@@ -29,6 +29,12 @@ Needs Blood 0.0.28 and `wasm-ld`. After editing a `.blood` file:
 
     blood check && blood test && ./build.sh
 
+## Species
+
+When a bloodline's average genes drift far enough from its species (`NEW_SPECIES_AT` in
+`genes.blood`), the report offers to make it a species with its own name, color and card. The Blood
+code keeps the genes; names and colors live in the page and are saved with them.
+
 ## Traits
 
 Each unit has five genes. They change how it fights in `express` (`genes.blood`) and how it looks

@@ -16,18 +16,18 @@ pub fn web_free(h: u64) -> bool { std.hot.try_box_drop<Game>(h) }
 /// Squad id, or a negative reason: -1 not placing, -2 unknown type, -3 off the field, -4 too close
 /// to another squad, -5 too expensive.
 @export("bh_place")
-pub fn web_place(h: u64, kind: u32, goal: u32, x: f32, z: f32) -> i32 {
-    std.hot.try_with_box_mut<Game, i32>(h, { mut g => place_code(mut g, kind, goal, x, z) }) ?? -1
+pub fn web_place(h: u64, species: u32, goal: u32, x: f32, z: f32) -> i32 {
+    std.hot.try_with_box_mut<Game, i32>(h, { mut g => place_code(mut g, species, goal, x, z) }) ?? -1
 }
 
 /// The price of placing here, or the same negative reasons as `bh_place`. Changes nothing.
 @export("bh_quote")
-pub fn web_quote(h: u64, kind: u32, goal: u32, x: f32, z: f32) -> i32 {
-    std.hot.try_with_box<Game, i32>(h, { g => quote_code(g, kind, goal, x, z) }) ?? -1
+pub fn web_quote(h: u64, species: u32, goal: u32, x: f32, z: f32) -> i32 {
+    std.hot.try_with_box<Game, i32>(h, { g => quote_code(g, species, goal, x, z) }) ?? -1
 }
 
-fn quote_code(g: Game, kind: u32, goal: u32, x: f32, z: f32) -> i32 {
-    match (try g.quote(kind.to_u64(), goal.to_u64(), x, z)) {
+fn quote_code(g: Game, species: u32, goal: u32, x: f32, z: f32) -> i32 {
+    match (try g.quote(species.to_u64(), goal.to_u64(), x, z)) {
         .Ok(v) => v.to_i32(),
         .Err(e) => reason(e),
     }
@@ -43,8 +43,8 @@ fn reason(e: PlaceError) -> i32 {
     }
 }
 
-fn place_code(mut g: Game, kind: u32, goal: u32, x: f32, z: f32) -> i32 {
-    match (try g.place(kind.to_u64(), goal.to_u64(), x, z)) {
+fn place_code(mut g: Game, species: u32, goal: u32, x: f32, z: f32) -> i32 {
+    match (try g.place(species.to_u64(), goal.to_u64(), x, z)) {
         .Ok(v) => v.to_i32(),
         .Err(e) => reason(e),
     }
@@ -136,7 +136,7 @@ fn write_units(g: Game, mut out: [f32]) -> u32 {
     n.to_u32()
 }
 
-/// Writes 6 numbers per squad: id, type, x, z, price, goal. Returns how many squads.
+/// Writes 6 numbers per squad: id, species, x, z, price, goal. Returns how many squads.
 @export("bh_squads")
 pub fn web_squads(h: u64, mut out: [f32]) -> u32 {
     let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
@@ -152,7 +152,7 @@ fn write_squads(g: Game, mut out: [f32]) -> u32 {
         let s = g.squads[i]
         let o = i * 6
         out[o] = s.id.to_f32()
-        out[o + 1] = s.kind.to_f32()
+        out[o + 1] = s.species.to_f32()
         out[o + 2] = s.x
         out[o + 3] = s.z
         out[o + 4] = s.price.to_f32()
@@ -180,12 +180,13 @@ pub fn web_type(kind: u32, mut out: [f32]) -> bool {
 /// Writes a strain's average health, damage, hits per second, range and speed, then its squad
 /// price, generation and five average genes.
 @export("bh_strain")
-pub fn web_strain(h: u64, kind: u32, goal: u32, mut out: [f32]) -> bool {
-    if kind.to_u64() >= PLAYER_TYPES || goal.to_u64() >= GOALS || out.len() < 12 { return false }
+pub fn web_strain(h: u64, species: u32, goal: u32, mut out: [f32]) -> bool {
+    if goal.to_u64() >= GOALS || out.len() < 12 { return false }
     let .Some(g) = std.hot.try_box_take<Game>(h) else { return false }
-    write_strain(g, kind.to_u64(), goal.to_u64(), mut out)
+    let known = species.to_u64() < g.species.len()
+    if known { write_strain(g, species.to_u64(), goal.to_u64(), mut out) }
     std.hot.try_box_put(h, move g)
-    true
+    known
 }
 
 fn write_genes(g: Genes, mut out: [f32], at: u64) {
@@ -206,15 +207,15 @@ pub fn web_genes(h: u64, mut out: [f32]) -> u32 {
     n.to_u32()
 }
 
-fn write_strain(g: Game, kind: u64, goal: u64, mut out: [f32]) {
-    let at = strain_index(kind, goal)
-    write_stats(express(kind, mean_genes(g.strains[at].pop)), mut out, 0)
-    out[5] = g.price(kind, goal).to_f32()
+fn write_strain(g: Game, species: u64, goal: u64, mut out: [f32]) {
+    let at = strain_index(species, goal)
+    write_stats(express(g.species[species].body, mean_genes(g.strains[at].pop)), mut out, 0)
+    out[5] = g.price(species, goal).to_f32()
     out[6] = g.strains[at].generation.to_f32()
     write_genes(mean_genes(g.strains[at].pop), mut out, 7)
 }
 
-/// Writes 16 numbers for each strain that bred after the last round: type, goal, new generation,
+/// Writes 16 numbers for each strain that bred after the last round: species, goal, new generation,
 /// five average genes before, five after, price before, price after, units
 /// scored. Returns how many strains.
 @export("bh_changes")
@@ -231,7 +232,7 @@ fn write_changes(g: Game, mut out: [f32]) -> u32 {
     for i in 0..n {
         let c = g.changes[i]
         let o = i * 16
-        out[o] = c.kind.to_f32()
+        out[o] = c.species.to_f32()
         out[o + 1] = c.goal.to_f32()
         out[o + 2] = c.generation.to_f32()
         write_genes(c.before, mut out, o + 3)
@@ -243,63 +244,139 @@ fn write_changes(g: Game, mut out: [f32]) -> u32 {
     n.to_u32()
 }
 
-/// Numbers in a saved game: version, round, then for each strain its generation and genes.
-const SAVE_LEN: u64 = 2 + PLAYER_TYPES * GOALS * (1 + SQUAD_SIZE * 5)
-const SAVE_VERSION: f32 = 1.0
+/// A save is: version, round, how many species; then body + 1 and five origin genes for each
+/// species; then generation, asking distance and every gene for each strain.
+const SAVE_VERSION: f32 = 2.0
+const SPECIES_LEN: u64 = 6
+const STRAIN_LEN: u64 = 2 + SQUAD_SIZE * 5
 
-/// Writes the round to play next and every strain. Returns how many numbers, or 0 if there is no
-/// room. Squads on the field are not saved.
+fn save_len(species: u64) -> u64 { 3 + species * (SPECIES_LEN + GOALS * STRAIN_LEN) }
+
+/// The first version had only the four plain types: version, round, then generation and genes.
+const V1_LEN: u64 = 2 + PLAYER_TYPES * GOALS * (1 + SQUAD_SIZE * 5)
+
+/// Writes the round to play next, the species and their strains. Returns how many numbers, or 0
+/// if there is no room. Squads on the field are not saved.
 @export("bh_save")
 pub fn web_save(h: u64, mut out: [f32]) -> u32 {
-    if out.len() < SAVE_LEN { return 0 }
     let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
-    write_save(g, mut out)
+    let need = save_len(g.species.len())
+    let n = if out.len() < need { 0 } else { need }
+    if n > 0 { write_save(g, mut out) }
     std.hot.try_box_put(h, move g)
-    SAVE_LEN.to_u32()
+    n.to_u32()
 }
 
 fn write_save(g: Game, mut out: [f32]) {
     out[0] = SAVE_VERSION
     out[1] = (if g.phase == .Won { g.round + 1 } else { g.round }).to_f32()
-    let o: u64 = 2
+    out[2] = g.species.len().to_f32()
+    let o: u64 = 3
+    for s in g.species {
+        out[o] = (s.body + 1).to_f32()
+        write_genes(s.origin, mut out, o + 1)
+        o += SPECIES_LEN
+    }
     for s in g.strains {
         out[o] = s.generation.to_f32()
-        o += 1
+        out[o + 1] = s.ask_at
+        o += 2
         for x in s.pop {
-            out[o] = x.hp
-            out[o + 1] = x.damage
-            out[o + 2] = x.rate
-            out[o + 3] = x.range
-            out[o + 4] = x.speed
+            write_genes(x, mut out, o)
             o += 5
         }
     }
 }
 
-/// Starts a game from a save, or returns 0 if the save is not one this version can read.
-@export("bh_load")
-pub fn web_load(seed: u64, save: [f32]) -> u64 {
-    if save.len() != SAVE_LEN || save[0] != SAVE_VERSION { return 0 }
-    if !(save[1] >= 1.0 && save[1] < 100000.0) { return 0 }
+fn read_genes(from: [f32], at: u64) -> Genes {
+    Genes { hp: limit(from[at]), damage: limit(from[at + 1]), rate: limit(from[at + 2]), range: limit(from[at + 3]), speed: limit(from[at + 4]) }
+}
+
+fn read_save(seed: u64, save: [f32]) -> Option<Game> {
+    if save.len() < 3 { return .None }
     for x in save {
-        if !(x > 0.0 && x < 1000000.0) { return 0 }
+        if !(x > 0.0 && x < 1000000.0) { return .None }
     }
     let g = Game.new(seed)
-    g.round = save[1].to_u32()
     let o: u64 = 2
+    let v1 = save[0] == 1.0 && save.len() == V1_LEN
+    if !v1 {
+        if save[0] != SAVE_VERSION || save[2] > MAX_SPECIES.to_f32() { return .None }
+        let n = save[2].to_u64()
+        if n < PLAYER_TYPES || save.len() != save_len(n) { return .None }
+        o = 3
+        for i in 0..n {
+            let body = save[o].to_u64()
+            if body < 1 || body > PLAYER_TYPES { return .None }
+            let origin = read_genes(save, o + 1)
+            if i >= PLAYER_TYPES {
+                g.species.push(Species { body: body - 1, origin: origin })
+                for goal in 0..GOALS { g.strains.push(new_strain(mut g.rng, i, origin, goal_of(goal))) }
+            }
+            o += SPECIES_LEN
+        }
+    }
+    if save[1] < 1.0 { return .None }
+    g.round = save[1].to_u32()
     for i in 0..g.strains.len() {
         g.strains[i].generation = save[o].to_u32()
         o += 1
+        if !v1 {
+            g.strains[i].ask_at = save[o]
+            o += 1
+        }
         for j in 0..SQUAD_SIZE {
-            g.strains[i].pop[j] = Genes { hp: limit(save[o]), damage: limit(save[o + 1]), rate: limit(save[o + 2]), range: limit(save[o + 3]), speed: limit(save[o + 4]) }
+            g.strains[i].pop[j] = read_genes(save, o)
             o += 5
         }
     }
     g.begin_round()
+    .Some(g)
+}
+
+/// Starts a game from a save, or returns 0 if the save is not one this version can read.
+@export("bh_load")
+pub fn web_load(seed: u64, save: [f32]) -> u64 {
+    let .Some(g) = read_save(seed, save) else { return 0 }
     match std.hot.try_box_new(move g) {
         .Ok(h) => h,
         .Err(_) => 0,
     }
+}
+
+/// Writes the body type of each species. Returns how many species there are.
+@export("bh_species")
+pub fn web_species(h: u64, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    let n = std.num.min(g.species.len(), out.len())
+    for i in 0..n { out[i] = g.species[i].body.to_f32() }
+    std.hot.try_box_put(h, move g)
+    n.to_u32()
+}
+
+/// Whether to offer the player a new species from this strain. Only after a round has bred.
+@export("bh_can_split")
+pub fn web_can_split(h: u64, species: u32, goal: u32) -> bool {
+    std.hot.try_with_box<Game, bool>(h, { g => g.can_split(species.to_u64(), goal.to_u64()) }) ?? false
+}
+
+/// Makes the strain a species of its own. Returns its index, or -1 if that is not allowed.
+@export("bh_split")
+pub fn web_split(h: u64, species: u32, goal: u32) -> i32 {
+    std.hot.try_with_box_mut<Game, i32>(h, { mut g => split_code(mut g, species, goal) }) ?? -1
+}
+
+fn split_code(mut g: Game, species: u32, goal: u32) -> i32 {
+    match g.split(species.to_u64(), goal.to_u64()) {
+        .Some(id) => id.to_i32(),
+        .None => -1,
+    }
+}
+
+/// The player said "not yet" to a new species.
+@export("bh_keep")
+pub fn web_keep(h: u64, species: u32, goal: u32) -> bool {
+    std.hot.try_with_box_mut<Game, bool>(h, { mut g => g.keep(species.to_u64(), goal.to_u64()) }) ?? false
 }
 
 /// Numbers per trial record: strain, five genes, then what the unit did.

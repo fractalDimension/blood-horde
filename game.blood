@@ -49,7 +49,7 @@ pub struct Unit {
 @derive(Copy)
 pub struct Squad {
     pub id: u32
-    pub kind: u32
+    pub species: u32
     pub goal: u32
     pub x: f32
     pub z: f32
@@ -58,7 +58,7 @@ pub struct Squad {
 
 /// How one strain changed after a round.
 pub struct Change {
-    pub kind: u64
+    pub species: u64
     pub goal: u64
     pub generation: u32
     pub before: Genes
@@ -104,7 +104,8 @@ pub struct Game {
     pub next_squad: u32
     pub squads: Vec<Squad>
     pub units: Vec<Unit>
-    /// One per type and goal, at `strain_index`.
+    pub species: Vec<Species>
+    /// One per species and goal, at `strain_index`.
     pub strains: Vec<Strain>
     /// What breeding did after the round that just ended.
     pub changes: Vec<Change>
@@ -118,7 +119,7 @@ pub struct Game {
     pub rng: std.rand.Rng
 }
 
-pub fn strain_index(kind: u64, goal: u64) -> u64 { kind * GOALS + goal }
+pub fn strain_index(species: u64, goal: u64) -> u64 { species * GOALS + goal }
 
 @derive(Copy, Eq)
 pub enum PlaceError {
@@ -132,10 +133,12 @@ pub enum PlaceError {
 pub fn Game.new(seed: u64) -> Game {
     let rng = std.rand.seeded(seed)
     let strains: Vec<Strain> = []
+    let species: Vec<Species> = []
     for kind in 0..PLAYER_TYPES {
-        for goal in 0..GOALS { strains.push(new_strain(mut rng, kind, goal_of(goal))) }
+        species.push(Species { body: kind, origin: PLAIN })
+        for goal in 0..GOALS { strains.push(new_strain(mut rng, kind, PLAIN, goal_of(goal))) }
     }
-    let g = Game { seed: seed, round: 1, money: BUDGET, phase: .Placing, next_squad: 1, squads: [], units: [], strains: strains, changes: [], trials: [], timeline: [], clock: 0.0, bred: false, rng: rng }
+    let g = Game { seed: seed, round: 1, money: BUDGET, phase: .Placing, next_squad: 1, squads: [], units: [], species: species, strains: strains, changes: [], trials: [], timeline: [], clock: 0.0, bred: false, rng: rng }
     g.begin_round()
     g
 }
@@ -169,10 +172,10 @@ fn uncapped_count(round: u32) -> u64 { 40 + ((round + 1) / 2).to_u64() * 10 }
 /// Enemies that no longer fit in the wave turn into extra damage, so late odd rounds still harden.
 pub fn wave_damage(round: u32) -> f32 {
     let extra = (uncapped_count(round) - wave_count(round)).to_f32() * 0.01
-    std.f32.pow(1.12, (round / 2).to_f32()) + extra
+    std.f32.pow(1.18, (round / 2).to_f32()) + extra
 }
 
-pub fn wave_hp(round: u32) -> f32 { std.f32.pow(1.12, (round / 2).to_f32()) }
+pub fn wave_hp(round: u32) -> f32 { std.f32.pow(1.18, (round / 2).to_f32()) }
 
 /// Enemy types in play at the start, and rounds between new arrivals. All 8 are in by round 19.
 pub const FIRST_ENEMY_TYPES: u64 = 2
@@ -231,38 +234,39 @@ pub fn add_wave(mut units: Vec<Unit>, seed: u64, round: u32) {
 pub const SQUAD_HALF_WIDTH: f32 = 3.6
 pub const SQUAD_HALF_DEPTH: f32 = 2.8
 
-/// What a squad of this type and goal costs now, from the average genes of its strain.
-pub fn Game.price(g: Game, kind: u64, goal: u64) -> u32 {
-    strain_price(kind, mean_genes(g.strains[strain_index(kind, goal)].pop))
+/// What a squad of this species and goal costs now, from the average genes of its strain.
+pub fn Game.price(g: Game, species: u64, goal: u64) -> u32 {
+    strain_price(g.species[species].body, mean_genes(g.strains[strain_index(species, goal)].pop))
 }
 
 /// The price of placing a squad here, or why it is not allowed.
-pub fn Game.quote(g: Game, kind: u64, goal: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
+pub fn Game.quote(g: Game, species: u64, goal: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
     if g.phase != .Placing { fail .NotPlacing }
-    if kind >= PLAYER_TYPES || goal >= GOALS { fail .UnknownType }
+    if species >= g.species.len() || goal >= GOALS { fail .UnknownType }
     let inside = x.abs() <= HALF_WIDTH - SQUAD_HALF_WIDTH && z >= NO_MANS_LAND + SQUAD_HALF_DEPTH && z <= DEPTH - SQUAD_HALF_DEPTH
     // Written as "not inside" so a NaN position is refused too.
     if !inside { fail .OffField }
     for s in g.squads {
         if (s.x - x).abs() < SQUAD_HALF_WIDTH * 2.0 && (s.z - z).abs() < SQUAD_HALF_DEPTH * 2.0 { fail .TooClose }
     }
-    let price = g.price(kind, goal)
+    let price = g.price(species, goal)
     if price > g.money { fail .TooExpensive }
     price
 }
 
 /// Buys a squad centred on (x, z) and returns its id.
-pub fn Game.place(mut g: Game, kind: u64, goal: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
-    let price = g.quote(kind, goal, x, z)?
+pub fn Game.place(mut g: Game, species: u64, goal: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
+    let price = g.quote(species, goal, x, z)?
+    let body = g.species[species].body
     g.money -= price
     let id = g.next_squad
     g.next_squad += 1
-    g.squads.push(Squad { id: id, kind: kind.to_u32(), goal: goal.to_u32(), x: x, z: z, price: price })
+    g.squads.push(Squad { id: id, species: species.to_u32(), goal: goal.to_u32(), x: x, z: z, price: price })
     for i in 0..SQUAD_SIZE {
         let ux = x + ((i % 5).to_f32() - 2.0) * 1.6
         let uz = z + ((i / 5).to_f32() - 1.5) * 1.6
-        let genes = g.strains[strain_index(kind, goal)].pop[i]
-        let u = new_unit(ux, uz, 0, kind.to_u32(), id, express(kind, genes))
+        let genes = g.strains[strain_index(species, goal)].pop[i]
+        let u = new_unit(ux, uz, 0, body.to_u32(), id, express(body, genes))
         u.genes = genes
         g.units.push(u)
     }
@@ -422,7 +426,7 @@ fn record_of(u: Unit) -> Record {
 fn Game.records(g: Game) -> Vec<TrialRecord> {
     let out: Vec<TrialRecord> = []
     for q in g.squads {
-        let at = strain_index(q.kind.to_u64(), q.goal.to_u64()).to_u32()
+        let at = strain_index(q.species.to_u64(), q.goal.to_u64()).to_u32()
         for u in g.units {
             if u.team == 0 && u.squad == q.id { out.push(TrialRecord { strain: at, record: record_of(u) }) }
         }
@@ -436,14 +440,14 @@ pub fn Game.trial(g: Game, n: u64) -> Trial {
     let t = g.clone()
     let rng = std.rand.seeded(std.rand.splitmix_mix(g.seed + g.round.to_u64() * 1000003) + n)
     for q in g.squads {
-        let at = strain_index(q.kind.to_u64(), q.goal.to_u64())
+        let at = strain_index(q.species.to_u64(), q.goal.to_u64())
         for i in 0..t.units.len() {
             let u = t.units[i]
             if u.team != 0 || u.squad != q.id { continue }
             let a = g.strains[at].pop[rng.below(SQUAD_SIZE)]
             let b = g.strains[at].pop[rng.below(SQUAD_SIZE)]
             u.genes = child_of(a, b, mut rng)
-            u.stats = express(q.kind.to_u64(), u.genes)
+            u.stats = express(u.kind.to_u64(), u.genes)
             u.hp = u.stats.hp
             t.units[i] = u
         }
@@ -466,9 +470,10 @@ pub fn Game.evolve(mut g: Game) -> bool {
     g.changes.clear()
     let all = g.records()
     for t in g.trials { all.push(t) }
-    for kind in 0..PLAYER_TYPES {
+    for species in 0..g.species.len() {
+        let body = g.species[species].body
         for goal in 0..GOALS {
-            let at = strain_index(kind, goal)
+            let at = strain_index(species, goal)
             let records: Vec<Record> = []
             for t in all {
                 if t.strain.to_u64() == at { records.push(t.record) }
@@ -478,18 +483,56 @@ pub fn Game.evolve(mut g: Game) -> bool {
             breed(mut g.strains[at], records, mut g.rng)
             let new = mean_genes(g.strains[at].pop)
             g.changes.push(Change {
-                kind: kind,
+                species: species,
                 goal: goal,
                 generation: g.strains[at].generation,
                 before: old,
                 after: new,
-                price_before: strain_price(kind, old),
-                price_after: strain_price(kind, new),
+                price_before: strain_price(body, old),
+                price_after: strain_price(body, new),
                 tested: records.len().to_u32(),
             })
         }
     }
     g.trials.clear()
+    true
+}
+
+/// Whether a strain has drifted far enough from its species to be offered a name of its own.
+pub fn Game.can_split(g: Game, species: u64, goal: u64) -> bool {
+    if !g.bred || g.species.len() >= MAX_SPECIES { return false }
+    if species >= g.species.len() || goal >= GOALS { return false }
+    let at = strain_index(species, goal)
+    distance(mean_genes(g.strains[at].pop), g.species[species].origin) >= g.strains[at].ask_at
+}
+
+/// Turns a strain into a species of its own and returns its index. The new species takes the
+/// evolved population with it, and its other goals start from the same genes. The old species
+/// starts that goal again from its own genes, so both stay available.
+pub fn Game.split(mut g: Game, species: u64, goal: u64) -> Option<u64> {
+    if !g.can_split(species, goal) { return .None }
+    let at = strain_index(species, goal)
+    let id = g.species.len()
+    let old = g.species[species]
+    let origin = mean_genes(g.strains[at].pop)
+    g.species.push(Species { body: old.body, origin: origin })
+    for i in 0..GOALS {
+        let s = new_strain(mut g.rng, id, origin, goal_of(i))
+        if i == goal {
+            s.pop = g.strains[at].pop.clone()
+            s.generation = g.strains[at].generation
+        }
+        g.strains.push(s)
+    }
+    g.strains[at] = new_strain(mut g.rng, species, old.origin, goal_of(goal))
+    .Some(id)
+}
+
+/// "Not yet": the game waits until the strain has changed some more before asking again.
+pub fn Game.keep(mut g: Game, species: u64, goal: u64) -> bool {
+    if !g.can_split(species, goal) { return false }
+    let at = strain_index(species, goal)
+    g.strains[at].ask_at = distance(mean_genes(g.strains[at].pop), g.species[species].origin) + ASK_AGAIN_AFTER
     true
 }
 

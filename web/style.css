@@ -29,6 +29,19 @@ footer { position: relative; margin-top: auto; display: flex; gap: 16px; align-i
 #money { display: flex; flex-direction: column; justify-content: center; width: 104px; flex: none; }
 #money b { font-size: 44px; line-height: 1; color: var(--gold); font-variant-numeric: tabular-nums; }
 h3 { margin: 0 0 6px; font-size: 20px; color: var(--gold); }
+.offer { display: flex; gap: 16px; text-align: start; margin-bottom: 18px; padding: 14px; border-radius: 8px; background: #54202b; }
+.offer canvas { width: 93px; height: 138px; flex: none; border-radius: 6px; }
+.offer > div { flex: 1; }
+.offer p { font-size: 16px; }
+.offer label { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.offer input { flex: 1; min-height: 44px; padding: 4px 12px; font: 700 18px Grenze, Georgia, serif; color: var(--deep); background: var(--bone); border: 0; border-radius: 6px; }
+.offer input:focus-visible { outline: 3px solid var(--gold); }
+.swatches { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.swatches button { width: 44px; border: 3px solid #54202b; }
+.swatches [aria-checked=true] { border-color: var(--bone); box-shadow: 0 0 0 2px var(--gold); }
+.choose { display: flex; flex-wrap: wrap; gap: 8px; }
+.choose button:last-child { background: #431420; }
+.named { margin-bottom: 14px; font-weight: 700; color: var(--gold); }
 #metrics { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; }
 #metrics button { padding: 6px 14px; font-size: 16px; background: #431420; }
 #metrics button[aria-checked=true] { background: var(--bone); color: #2b0a12; }
@@ -81,6 +94,7 @@ button:disabled { opacity: .45; cursor: default; }
 .unit { display: flex; gap: 10px; align-items: center; }
 .unit canvas { width: 62px; height: 92px; border-radius: 6px; flex: none; }
 .unit .about { flex: 1; }
+.unit .top b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .unit .top b { flex: 1; }
 .unit .price { color: var(--gold); }
 .unit dl { margin: 6px 0 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; align-items: center; font-size: 15px; font-weight: 500; }
@@ -88,7 +102,11 @@ button:disabled { opacity: .45; cursor: default; }
 .unit dd span { display: block; height: 100%; background: var(--bone); }
 #actions { display: flex; flex-direction: column; justify-content: center; gap: 8px; width: 140px; flex: none; }
 .go { background: var(--gold); color: #2b0a12; }
+#roster.many { display: flex; justify-content: start; overflow-x: auto; padding-bottom: 4px; }
+#roster.many .unit { flex: 0 0 205px; }
 @media (max-width: 760px) {
+  #roster.many .unit { flex-basis: 86px; }
+  .offer canvas { width: 62px; height: 92px; }
   #labels span { font-size: 12px; padding: 1px 4px; white-space: normal; width: min-content; }
   h1 { font-size: 26px; }
   header { padding: 10px 14px; gap: 2px 14px; }

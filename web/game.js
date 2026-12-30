@@ -25,7 +25,23 @@ const KINDS = [
   { name: 'Warlord', color: 0x3a0a14 },
 ];
 const PLAYER_TYPES = 4;
+const hex = c => `#${c.toString(16).padStart(6, '0')}`;
+const esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+// What the player can buy: the four plain types, then the species they named. The Blood code
+// keeps the genes; the names and colours live here and are saved beside them.
+const plainRoster = () => KINDS.slice(0, PLAYER_TYPES).map((k, body) => ({ name: `${k.name}s`, color: k.color, body }));
+let roster = plainRoster();
+const COLORS = [0xf2c230, 0xf4f0e8, 0xff7ac8, 0xa75cff, 0x2f3342, 0x5fe0ff, 0xc8f04a, 0x1b3f8f];
+// Suggested names, by the trait that changed most.
+const NAMES = [
+  ['Bulwarks', 'Ironhides', 'Boulders'],
+  ['Crushers', 'Maulers', 'Breakers'],
+  ['Rippers', 'Frenzies', 'Thornbacks'],
+  ['Lancers', 'Longarms', 'Farstrikers'],
+  ['Striders', 'Swiftlegs', 'Windrunners'],
+];
 const GOALS = ['Hit harder', 'Go faster', 'Last longer', 'All-round'];
+const GOAL_VERBS = ['hit harder', 'go faster', 'last longer', 'be good all round'];
 // The five genes, in the order the Blood code writes them.
 const TRAITS = [
   ['Toughness', 'More health and a bulkier body, but slower'],
@@ -54,14 +70,25 @@ const newSeed = () => BigInt(Math.floor(Math.random() * 2 ** 31));
 const SAVE_KEY = 'blood-horde-save';
 function save() {
   const n = blood.bh_save(game, buf, bufLen);
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify([...floats(n)])); } catch { /* Playing without a save still works. */ }
+  const named = roster.slice(PLAYER_TYPES).map(({ name, color }) => ({ name, color }));
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ numbers: [...floats(n)], named })); } catch { /* Playing without a save still works. */ }
 }
 function loadGame() {
   try {
     const saved = JSON.parse(localStorage.getItem(SAVE_KEY));
-    if (Array.isArray(saved) && saved.length <= bufLen) {
-      floats(saved.length).set(saved);
-      return blood.bh_load(seed, buf, saved.length);
+    // Saves from before species existed are a bare list of numbers.
+    const numbers = Array.isArray(saved) ? saved : saved?.numbers;
+    if (Array.isArray(numbers) && numbers.length <= bufLen) {
+      floats(numbers.length).set(numbers);
+      const loaded = blood.bh_load(seed, buf, numbers.length);
+      if (!loaded) return 0n;
+      const n = blood.bh_species(loaded, buf, bufLen), bodies = [...floats(n)];
+      roster = bodies.map((body, i) => plainRoster()[i] ?? {
+        name: String(saved.named?.[i - PLAYER_TYPES]?.name || `Species ${i - PLAYER_TYPES + 1}`).slice(0, 18),
+        color: COLORS.includes(saved.named?.[i - PLAYER_TYPES]?.color) ? saved.named[i - PLAYER_TYPES].color : COLORS[(i - PLAYER_TYPES) % COLORS.length],
+        body,
+      });
+      return loaded;
     }
   } catch { /* No save, or one that cannot be read. */ }
   return 0n;
@@ -77,10 +104,10 @@ const readUnits = () => { const n = blood.bh_units(game, buf, bufLen); return fl
 const readGenes = () => { const n = blood.bh_genes(game, buf, bufLen); return floats(n * 5).slice(); };
 const readSquads = () => {
   const n = blood.bh_squads(game, buf, bufLen), f = floats(n * 6);
-  return Array.from({ length: n }, (_, i) => ({ id: f[i * 6], kind: f[i * 6 + 1], x: f[i * 6 + 2], z: f[i * 6 + 3], price: f[i * 6 + 4], goal: f[i * 6 + 5] }));
+  return Array.from({ length: n }, (_, i) => ({ id: f[i * 6], species: f[i * 6 + 1], x: f[i * 6 + 2], z: f[i * 6 + 3], price: f[i * 6 + 4], goal: f[i * 6 + 5] }));
 };
-const readStrain = (kind, goal) => {
-  blood.bh_strain(game, kind, goal, buf, 12);
+const readStrain = (species, goal) => {
+  blood.bh_strain(game, species, goal, buf, 12);
   const f = [...floats(12)];
   return { stats: f.slice(0, 5), price: f[5], generation: f[6], genes: f.slice(7) };
 };
@@ -88,7 +115,7 @@ const readChanges = () => {
   const n = blood.bh_changes(game, buf, bufLen), f = floats(n * 16).slice();
   return Array.from({ length: n }, (_, i) => {
     const c = [...f.slice(i * 16, i * 16 + 16)];
-    return { kind: c[0], goal: c[1], generation: c[2], before: c.slice(3, 8), after: c.slice(8, 13), priceBefore: c[13], priceAfter: c[14], tested: c[15] };
+    return { species: c[0], goal: c[1], generation: c[2], before: c.slice(3, 8), after: c.slice(8, 13), priceBefore: c[13], priceAfter: c[14], tested: c[15] };
   });
 };
 KINDS.forEach((k, i) => {
@@ -311,6 +338,8 @@ shots.frustumCulled = false;
 shots.count = 0;
 scene.add(shots);
 
+const tint = new THREE.Color();
+
 // ---- Pictures for the unit cards: the real model, shaped by the average genes of the strain ----
 const PORTRAIT_W = 124, PORTRAIT_H = 184;
 const studio = new THREE.Scene();
@@ -327,18 +356,20 @@ const sitters = MODELS.slice(0, PLAYER_TYPES).map((_, i) => {
   geo.setAttribute('aGenes', new THREE.InstancedBufferAttribute(new Float32Array(4), 4));
   geo.setAttribute('aAgility', new THREE.InstancedBufferAttribute(new Float32Array(1), 1));
   const m = new THREE.InstancedMesh(geo, meshes[i].material, 1);
-  m.setColorAt(0, new THREE.Color(KINDS[i].color));
+  m.setColorAt(0, new THREE.Color());
   m.frustumCulled = false;
   studio.add(m);
   return m;
 });
-function drawPortrait(kind, g, canvas2d) {
+function drawPortrait(kind, color, g, canvas2d) {
   sitters.forEach((m, i) => { m.visible = i === kind; });
   const m = sitters[kind], k = Math.min(1.5, g[0] ** 0.25);
   m.geometry.attributes.aGenes.setXYZW(0, g[0], g[1], g[2], g[3]);
   m.geometry.attributes.aAgility.setX(0, g[4]);
   m.geometry.attributes.aGenes.needsUpdate = m.geometry.attributes.aAgility.needsUpdate = true;
   m.setMatrixAt(0, new THREE.Matrix4().makeScale(k, k, k));
+  m.setColorAt(0, tint.set(color));
+  m.instanceColor.needsUpdate = true;
   m.instanceMatrix.needsUpdate = true;
   // Draw it in a corner of the main canvas and copy it out before the next frame paints over it.
   const ratio = renderer.getPixelRatio(), w = PORTRAIT_W / ratio, h = PORTRAIT_H / ratio;
@@ -358,16 +389,17 @@ scene.add(ghost);
 
 // ---- Drawing the units ----
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-let units, genes, looks, arrows;
+let units, genes, looks, arrows, squadColors;
 // Genes only change between battles, so they are read when the armies do.
 function readArmies() {
   units = readUnits();
   genes = readGenes();
+  squadColors = new Map(readSquads().map(q => [q.id, roster[q.species].color]));
   looks = [];
   arrows = [];
 }
 readArmies();
-const dummy = new THREE.Object3D(), tint = new THREE.Color(), a = new THREE.Vector3(), b = new THREE.Vector3();
+const dummy = new THREE.Object3D(), a = new THREE.Vector3(), b = new THREE.Vector3();
 
 function drawUnits(dt) {
   const counts = new Array(KINDS.length).fill(0), n = units.length / FIELDS;
@@ -395,7 +427,7 @@ function drawUnits(dt) {
     mesh.geometry.attributes.aGenes.setXYZW(k, genes[g], genes[g + 1], genes[g + 2], genes[g + 3]);
     mesh.geometry.attributes.aAgility.setX(k, genes[g + 4]);
     // Wounded units darken.
-    mesh.setColorAt(k, tint.set(KINDS[kind].color).multiplyScalar(0.35 + 0.65 * health));
+    mesh.setColorAt(k, tint.set(team ? KINDS[kind].color : squadColors.get(units[o + 5])).multiplyScalar(0.35 + 0.65 * health));
   }
   meshes.forEach((m, k) => {
     m.count = counts[k];
@@ -458,14 +490,18 @@ let info = readInfo(), picked = 0, speed = 1, pointer = null;
 let goal = 0, strains = [];
 const pct = (now, was) => { const p = Math.round((now / was - 1) * 100); return `${p > 0 ? '+' : p < 0 ? '−' : '±'}${Math.abs(p)}%`; };
 const BARS = [['Health', s => s[0]], ['Damage', s => s[1] * s[2]], ['Range', s => s[3]], ['Speed', s => s[4]]];
-KINDS.slice(0, PLAYER_TYPES).forEach((k, i) => {
-  const el = document.createElement('button');
-  el.className = 'unit';
-  el.setAttribute('role', 'radio');
-  el.innerHTML = `<canvas width="${PORTRAIT_W}" height="${PORTRAIT_H}" aria-hidden="true"></canvas><div class="about"><div class="top"><b>${k.name}s</b><span class="price"></span></div><dl>${BARS.map(([label]) => `<dt>${label}</dt><dd><span></span></dd>`).join('')}</dl></div>`;
-  el.addEventListener('click', () => pick(i));
-  $('roster').append(el);
-});
+function buildCards() {
+  $('roster').replaceChildren(...roster.map((r, i) => {
+    const el = document.createElement('button');
+    el.className = 'unit';
+    el.setAttribute('role', 'radio');
+    el.innerHTML = `<canvas width="${PORTRAIT_W}" height="${PORTRAIT_H}" aria-hidden="true"></canvas><div class="about"><div class="top"><b>${esc(r.name)}</b><span class="price"></span></div><dl>${BARS.map(([label]) => `<dt>${label}</dt><dd><span></span></dd>`).join('')}</dl></div>`;
+    el.addEventListener('click', () => pick(i));
+    return el;
+  }));
+  $('roster').classList.toggle('many', roster.length > PLAYER_TYPES);
+}
+buildCards();
 GOALS.forEach((name, i) => {
   const el = document.createElement('button');
   el.textContent = name;
@@ -476,11 +512,11 @@ GOALS.forEach((name, i) => {
 
 // Cards show each type as bred for the chosen goal.
 function refreshCards() {
-  strains = KINDS.slice(0, PLAYER_TYPES).map((_, i) => readStrain(i, goal));
+  strains = roster.map((_, i) => readStrain(i, goal));
   [...$('roster').children].forEach((el, i) => {
     const s = strains[i];
     el.querySelector('.price').textContent = s.price;
-    drawPortrait(i, s.genes, el.querySelector('canvas'));
+    drawPortrait(roster[i].body, roster[i].color, s.genes, el.querySelector('canvas'));
     el.querySelectorAll('dd span').forEach((bar, b) => {
       const f = BARS[b][1], top = Math.max(...strains.map(x => f(x.stats)));
       bar.style.width = `${Math.max(4, f(s.stats) / top * 100)}%`;
@@ -502,7 +538,7 @@ function refreshTraits() {
   const s = strains[picked], top = Math.max(...s.genes), start = along(1);
   const favoured = s.genes.map(x => x > 1.1 && x > top * 0.8);
   const names = TRAITS.filter((_, i) => favoured[i]).map(t => t[0]);
-  $('lineage').textContent = `${KINDS[picked].name}s, ${GOALS[goal].toLowerCase()}, generation ${s.generation}. ${names.length ? `Favouring ${names.join(' and ')}.` : 'No clear favourite trait yet.'}`;
+  $('lineage').textContent = `${roster[picked].name}, ${GOALS[goal].toLowerCase()}, generation ${s.generation}. ${names.length ? `Favouring ${names.join(' and ')}.` : 'No clear favourite trait yet.'}`;
   [...$('genes').children].forEach((el, i) => {
     const at = along(s.genes[i]);
     el.className = favoured[i] ? 'fav' : '';
@@ -541,7 +577,7 @@ function refresh() {
     el.setAttribute('aria-checked', i === picked);
   });
 }
-function pick(i) { picked = i; refreshTraits(); refresh(); showGhost(); }
+function pick(i) { picked = i; $('roster').children[i].scrollIntoView({ block: 'nearest', inline: 'nearest' }); refreshTraits(); refresh(); showGhost(); }
 
 function start() {
   if (info.phase !== PLACING || info.ours === 0) return;
@@ -559,6 +595,60 @@ function next() {
   refresh();
   greet();
 }
+// When a bloodline has drifted far enough, offer to make it a species of its own.
+function offerSpecies(changes) {
+  $('offers').replaceChildren(...changes.filter(c => blood.bh_can_split(game, c.species, c.goal)).map(c => {
+    const from = roster[c.species], s = readStrain(c.species, c.goal), el = document.createElement('div');
+    const free = COLORS.filter(x => !roster.some(r => r.color === x)), taken = roster.map(r => r.name.toLowerCase());
+    const top = s.genes.indexOf(Math.max(...s.genes));
+    let color = free[0];
+    el.className = 'offer';
+    el.innerHTML = `<canvas width="${PORTRAIT_W}" height="${PORTRAIT_H}" aria-hidden="true"></canvas><div>
+      <h3>A new species?</h3>
+      <p>Your ${esc(from.name)} bred to ${GOAL_VERBS[c.goal]} have changed so much that they could be a species of their own. They would get their own card, and ${esc(from.name)} would start that goal afresh.</p>
+      <label>Name <input maxlength="18" autocomplete="off" spellcheck="false"></label>
+      <div class="swatches" role="radiogroup" aria-label="Color">${free.map(x => `<button role="radio" data-color="${x}" aria-label="${hex(x)}" style="background:${hex(x)}"></button>`).join('')}</div>
+      <div class="choose"><button class="go">Name this species</button> <button>Not yet</button></div></div>`;
+    const input = el.querySelector('input'), swatches = [...el.querySelectorAll('.swatches button')];
+    input.value = NAMES[top].find(n => !taken.includes(n.toLowerCase())) ?? `${from.name} II`.slice(0, 18);
+    const paint = () => {
+      swatches.forEach(b => b.setAttribute('aria-checked', Number(b.dataset.color) === color));
+      drawPortrait(from.body, color, s.genes, el.querySelector('canvas'));
+    };
+    swatches.forEach(b => b.addEventListener('click', () => { color = Number(b.dataset.color); paint(); }));
+    const [yes, no] = el.querySelectorAll('.choose button');
+    const accept = () => {
+      const name = input.value.trim();
+      if (!name || roster.some(r => r.name.toLowerCase() === name.toLowerCase())) {
+        input.setCustomValidity(name ? 'You already have units with that name.' : 'Give them a name first.');
+        input.reportValidity();
+        return;
+      }
+      const id = blood.bh_split(game, c.species, c.goal);
+      if (id < 0) return;
+      roster[id] = { name, color, body: from.body };
+      save();
+      buildCards();
+      goal = c.goal;
+      picked = id;
+      refreshCards();
+      refresh();
+      // Other offers may now share a color or be over the limit, so draw them again.
+      offerSpecies(changes);
+      const done = document.createElement('p');
+      done.className = 'named';
+      done.textContent = `${name} have joined your army.`;
+      $('offers').prepend(done);
+    };
+    yes.addEventListener('click', accept);
+    input.addEventListener('input', () => input.setCustomValidity(''));
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') accept(); });
+    no.addEventListener('click', () => { blood.bh_keep(game, c.species, c.goal); save(); el.remove(); });
+    paint();
+    return el;
+  }));
+}
+
 async function finish() {
   const won = info.phase === WON;
   if (won && trials.done < TRIALS) say('Breeding the best units…');
@@ -573,9 +663,10 @@ async function finish() {
   save();
   const changes = readChanges();
   $('tested').textContent = `${(trials.done + 1).toLocaleString('en-US')} battles fought with your placement, ${changes.reduce((n, c) => n + c.tested, 0).toLocaleString('en-US')} units scored.`;
-  $('report').innerHTML = changes.map(c => `<li><b>${KINDS[c.kind].name}s</b> <span class="aim">${GOALS[c.goal]}, generation ${c.generation}</span>
+  $('report').innerHTML = changes.map(c => `<li><b>${esc(roster[c.species].name)}</b> <span class="aim">${GOALS[c.goal]}, generation ${c.generation}</span>
     <span class="price">${c.priceBefore === c.priceAfter ? `${c.priceAfter} coins` : `${c.priceBefore} → ${c.priceAfter} coins`}</span>
     <div class="traits">${TRAITS.map(([t], i) => `<span class="${{ '+': 'up', '−': 'dn' }[pct(c.after[i], c.before[i])[0]] ?? ''}">${t} <b>${pct(c.after[i], c.before[i])}</b></span>`).join('')}</div></li>`).join('');
+  offerSpecies(changes);
   const n = blood.bh_timeline(game, buf, bufLen), battle = samples(floats(n * 5).slice());
   $('result').hidden = false;
   $('result').scrollTop = 0;
@@ -598,6 +689,9 @@ $('restart').addEventListener('click', () => {
   blood.bh_free(game);
   seed = newSeed();
   game = blood.bh_new(seed);
+  roster = plainRoster();
+  picked = 0;
+  buildCards();
   save();
   knownTypes = 0;
   readArmies();
@@ -607,7 +701,7 @@ $('restart').addEventListener('click', () => {
 });
 $('speed').addEventListener('click', () => { speed = speed === 4 ? 1 : speed * 2; $('speed').textContent = `Speed ${speed}×`; });
 addEventListener('keydown', e => {
-  if (e.key >= '1' && e.key <= '4' && !$('roster').children[e.key - 1].disabled) pick(e.key - 1);
+  if (e.target.tagName !== 'INPUT' && e.key >= '1' && e.key <= '9' && $('roster').children[e.key - 1]?.disabled === false) pick(e.key - 1);
 });
 
 // ---- Placing: a click places or removes, a drag turns the camera ----
@@ -623,7 +717,7 @@ function showGhost() {
   ghost.visible = !!over;
   if (!over) return;
   const s = squadAt(pointer), at = s ?? pointer;
-  if (s) say(`${KINDS[s.kind].name}s, goal: ${GOALS[s.goal].toLowerCase()}. Click to take them back for ${s.price} coins.`);
+  if (s) say(`${roster[s.species].name}, goal: ${GOALS[s.goal].toLowerCase()}. Click to take them back for ${s.price} coins.`);
   ghost.position.set(at.x, 0.06, at.z);
   ghost.material.color.set(s ? 0xf5b83d : blood.bh_quote(game, picked, goal, pointer.x, pointer.z) >= 0 ? 0x2f7fd0 : 0xc0202f);
 }
@@ -639,11 +733,11 @@ canvas.addEventListener('pointerup', e => {
   const s = squadAt(p);
   if (s) {
     blood.bh_remove(game, s.id);
-    say(`${KINDS[s.kind].name}s taken back for ${s.price} coins.`);
+    say(`${roster[s.species].name} taken back for ${s.price} coins.`);
   } else {
     const id = blood.bh_place(game, picked, goal, p.x, p.z);
     if (id < 0) return say(REASONS[id] ?? 'That squad cannot go there.');
-    say(`${KINDS[picked].name}s placed. Goal: ${GOALS[goal].toLowerCase()}.`);
+    say(`${roster[picked].name} placed. Goal: ${GOALS[goal].toLowerCase()}.`);
   }
   readArmies();
   refresh();

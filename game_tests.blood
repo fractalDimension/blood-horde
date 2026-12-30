@@ -121,6 +121,8 @@ test "equal armies trade evenly" {
     assert g.phase == .Draw
 }
 
+const V2_LEN: u64 = 3 + 4 * (SPECIES_LEN + GOALS * STRAIN_LEN)
+
 fn record(genes: Genes, dealt: f32, pace: f32) -> Record {
     Record { genes: genes, dealt: dealt, force: dealt / 10.0, soaked: 10.0, toughness: 10.0, pace: pace, lived: 10.0, survived: false }
 }
@@ -159,7 +161,7 @@ test "the goal decides who scores best" {
 
 test "breeding for speed makes a strain faster" {
     let rng = std.rand.seeded(5)
-    let s = new_strain(mut rng, 0, .GoFaster)
+    let s = new_strain(mut rng, 0, PLAIN, .GoFaster)
     let before = express(0, mean_genes(s.pop)).speed
     for _ in 0..10 {
         let records: Vec<Record> = [record(g, 10.0, express(0, g).speed) for g in s.pop]
@@ -172,7 +174,7 @@ test "breeding for speed makes a strain faster" {
 
 test "genes stay in bounds" {
     let rng = std.rand.seeded(9)
-    let s = new_strain(mut rng, 2, .HitHarder)
+    let s = new_strain(mut rng, 2, PLAIN, .HitHarder)
     for _ in 0..200 {
         let records: Vec<Record> = [record(g, g.damage, 1.0) for g in s.pop]
         breed(mut s, records, mut rng)
@@ -207,13 +209,13 @@ test "a save brings back the round and every gene" {
     g.place(3, 0, 0.0, 12.0)?
     g.start()
     fight(mut g)
-    let save: Vec<f32> = Vec.filled(SAVE_LEN, 0.0)
+    let save: Vec<f32> = Vec.filled(V2_LEN, 0.0)
     write_save(g, mut save)
     let h = web_load(99, save)
     assert h != 0
-    let copy: Vec<f32> = Vec.filled(SAVE_LEN, 0.0)
-    assert web_save(h, mut copy) == SAVE_LEN.to_u32()
-    for i in 0..SAVE_LEN { assert copy[i] == save[i] }
+    let copy: Vec<f32> = Vec.filled(V2_LEN, 0.0)
+    assert web_save(h, mut copy) == V2_LEN.to_u32()
+    for i in 0..V2_LEN { assert copy[i] == save[i] }
     assert web_free(h)
     save[40] = 0.0 / 0.0
     assert web_load(99, save) == 0
@@ -286,4 +288,87 @@ test "the timeline follows the fight from first to last" {
     }
     assert g.timeline[n - 1].ours == g.alive(0).to_f32()
     assert g.timeline[n - 1].theirs == g.alive(1).to_f32()
+}
+
+/// A game whose Grunts bred to hit harder have drifted, just after a round.
+fn drifted() -> Game {
+    let g = Game.new(6)
+    let at = strain_index(0, 0)
+    for i in 0..SQUAD_SIZE { g.strains[at].pop[i].damage = 2.0 }
+    g.strains[at].generation = 9
+    g.bred = true
+    g
+}
+
+test "only a strain that has drifted can become a species, and only after a round" {
+    let g = drifted()
+    assert g.can_split(0, 0)
+    assert !g.can_split(0, 1)
+    assert !g.can_split(9, 0)
+    g.bred = false
+    assert !g.can_split(0, 0)
+}
+
+test "a new species takes its genes along and the old one starts again" {
+    let g = drifted()
+    let gene = g.strains[0].pop[3].damage
+    let .Some(id) = g.split(0, 0) else {
+        assert false
+        return
+    }
+    assert id == 4
+    assert g.species[id].body == 0
+    assert g.strains.len() == 5 * GOALS
+    assert g.strains[strain_index(id, 0)].pop[3].damage == gene
+    assert g.strains[strain_index(id, 0)].generation == 9
+    assert mean_genes(g.strains[strain_index(id, 1)].pop).damage > 1.8
+    assert mean_genes(g.strains[0].pop).damage < 1.2
+    assert !g.can_split(0, 0)
+    assert !g.can_split(id, 0)
+    assert g.price(id, 0) > g.price(0, 0)
+    g.phase = .Won
+    assert g.next()
+    let squad = g.place(id, 0, 0.0, 12.0)?
+    assert squad > 0
+    assert g.units[g.units.len() - 1].kind == 0
+}
+
+test "not yet asks again only after more change" {
+    let g = drifted()
+    assert g.keep(0, 0)
+    assert !g.can_split(0, 0)
+    for i in 0..SQUAD_SIZE { g.strains[0].pop[i].damage = 3.0 }
+    assert g.can_split(0, 0)
+}
+
+test "the roster stops growing at its limit" {
+    let g = drifted()
+    while g.species.len() < MAX_SPECIES { g.species.push(Species { body: 0, origin: PLAIN }) }
+    assert !g.can_split(0, 0)
+    assert g.split(0, 0) is .None
+}
+
+test "saves keep named species and still read the first version" {
+    let g = drifted()
+    assert g.split(0, 0) is .Some(_)
+    let save: Vec<f32> = Vec.filled(save_len(5), 0.0)
+    write_save(g, mut save)
+    let .Some(back) = read_save(1, save) else {
+        assert false
+        return
+    }
+    assert back.species.len() == 5
+    assert back.strains[strain_index(4, 0)].pop[3].damage == g.strains[strain_index(4, 0)].pop[3].damage
+    assert back.strains[strain_index(4, 0)].generation == 9
+
+    let old: Vec<f32> = Vec.filled(V1_LEN, 1.5)
+    old[0] = 1.0
+    old[1] = 7.0
+    let .Some(first) = read_save(1, old) else {
+        assert false
+        return
+    }
+    assert first.round == 7
+    assert first.species.len() == 4
+    assert first.strains[15].pop[19].speed == 1.5
 }

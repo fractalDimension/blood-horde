@@ -33,12 +33,42 @@ pub fn goal_of(code: u64) -> Goal {
     }
 }
 
-/// A breeding population: one unit type raised for one goal. Squads of the same type and goal
+/// Something the player can buy. The first four are the plain unit types; the rest are species
+/// the player named, each with the body of the type it came from.
+@derive(Copy)
+pub struct Species {
+    pub body: u64
+    /// Average genes when it was named. Its strains are measured against these.
+    pub origin: Genes
+}
+
+/// Most species a game can hold, counting the four plain types.
+pub const MAX_SPECIES: u64 = 12
+
+/// How far a strain must drift from its species before it can become a new one, and how much
+/// further before the game asks again after a "not yet".
+pub const NEW_SPECIES_AT: f32 = 0.6
+pub const ASK_AGAIN_AFTER: f32 = 0.25
+
+/// How different two sets of genes are. Doubling or halving one gene is a distance of about 0.7.
+pub fn distance(a: Genes, b: Genes) -> f32 {
+    let sum: f32 = 0.0
+    for r in [a.hp / b.hp, a.damage / b.damage, a.rate / b.rate, a.range / b.range, a.speed / b.speed] {
+        let d = std.f32.ln(r)
+        sum += d * d
+    }
+    sum.sqrt()
+}
+
+/// A breeding population: one species raised for one goal. Squads of the same species and goal
 /// share it, and it lasts for the whole game.
 pub struct Strain {
-    pub kind: u64
+    /// Index of its species.
+    pub species: u64
     pub goal: Goal
     pub generation: u32
+    /// Distance at which the game next suggests naming it.
+    pub ask_at: f32
     pub pop: Vec<Genes>
 }
 
@@ -94,10 +124,10 @@ fn vary_all(mut r: std.rand.Rng, g: Genes, spread: f32) -> Genes {
     }
 }
 
-pub fn new_strain(mut r: std.rand.Rng, kind: u64, goal: Goal) -> Strain {
+pub fn new_strain(mut r: std.rand.Rng, species: u64, origin: Genes, goal: Goal) -> Strain {
     let pop: Vec<Genes> = []
-    for _ in 0..SQUAD_SIZE { pop.push(vary_all(mut r, PLAIN, SPREAD)) }
-    Strain { kind: kind, goal: goal, generation: 1, pop: pop }
+    for _ in 0..SQUAD_SIZE { pop.push(vary_all(mut r, origin, SPREAD)) }
+    Strain { species: species, goal: goal, generation: 1, ask_at: NEW_SPECIES_AT, pop: pop }
 }
 
 pub fn mean_genes(pop: [Genes]) -> Genes {
