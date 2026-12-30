@@ -1,0 +1,174 @@
+// The functions the web page calls. A game lives in Blood's memory behind an opaque handle; the
+// page passes flat f32 buffers to read it. A stale handle gives 0 or -1 and never traps.
+namespace blood_horde
+
+@export("bh_new")
+pub fn web_new(seed: u64) -> u64 {
+    match std.hot.try_box_new(Game.new(seed)) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+@export("bh_free")
+pub fn web_free(h: u64) -> bool { std.hot.try_box_drop<Game>(h) }
+
+/// Squad id, or a negative reason: -1 not placing, -2 unknown type, -3 off the field, -4 too close
+/// to another squad, -5 too expensive.
+@export("bh_place")
+pub fn web_place(h: u64, kind: u32, x: f32, z: f32) -> i32 {
+    std.hot.try_with_box_mut<Game, i32>(h, { mut g => place_code(mut g, kind, x, z) }) ?? -1
+}
+
+/// The price of placing here, or the same negative reasons as `bh_place`. Changes nothing.
+@export("bh_quote")
+pub fn web_quote(h: u64, kind: u32, x: f32, z: f32) -> i32 {
+    std.hot.try_with_box<Game, i32>(h, { g => quote_code(g, kind, x, z) }) ?? -1
+}
+
+fn quote_code(g: Game, kind: u32, x: f32, z: f32) -> i32 {
+    match (try g.quote(kind.to_u64(), x, z)) {
+        .Ok(v) => v.to_i32(),
+        .Err(e) => reason(e),
+    }
+}
+
+fn reason(e: PlaceError) -> i32 {
+    match e {
+        .NotPlacing => -1,
+        .UnknownType => -2,
+        .OffField => -3,
+        .TooClose => -4,
+        .TooExpensive => -5,
+    }
+}
+
+fn place_code(mut g: Game, kind: u32, x: f32, z: f32) -> i32 {
+    match (try g.place(kind.to_u64(), x, z)) {
+        .Ok(v) => v.to_i32(),
+        .Err(e) => reason(e),
+    }
+}
+
+@export("bh_remove")
+pub fn web_remove(h: u64, id: u32) -> bool {
+    std.hot.try_with_box_mut<Game, bool>(h, { mut g => g.remove(id) }) ?? false
+}
+
+@export("bh_start")
+pub fn web_start(h: u64) -> bool {
+    std.hot.try_with_box_mut<Game, bool>(h, { mut g => g.start() }) ?? false
+}
+
+@export("bh_step")
+pub fn web_step(h: u64, dt: f32) -> bool {
+    std.hot.try_with_box_mut<Game, bool>(h, { mut g => step_ok(mut g, dt) }) ?? false
+}
+
+fn step_ok(mut g: Game, dt: f32) -> bool {
+    g.step(dt)
+    true
+}
+
+@export("bh_next")
+pub fn web_next(h: u64) -> bool {
+    std.hot.try_with_box_mut<Game, bool>(h, { mut g => g.next() }) ?? false
+}
+
+fn phase_code(p: Phase) -> f32 {
+    match p {
+        .Placing => 0.0,
+        .Fighting => 1.0,
+        .Won => 2.0,
+        .Lost => 3.0,
+        .Draw => 4.0,
+    }
+}
+
+/// Writes phase, round, money, budget, player units alive, enemies alive.
+@export("bh_info")
+pub fn web_info(h: u64, mut out: [f32]) -> bool {
+    if out.len() < 6 { return false }
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return false }
+    let done = write_info(g, mut out)
+    std.hot.try_box_put(h, move g)
+    done
+}
+
+fn write_info(g: Game, mut out: [f32]) -> bool {
+    out[0] = phase_code(g.phase)
+    out[1] = g.round.to_f32()
+    out[2] = g.money.to_f32()
+    out[3] = BUDGET.to_f32()
+    out[4] = g.alive(0).to_f32()
+    out[5] = g.alive(1).to_f32()
+    true
+}
+
+/// Writes 9 numbers per unit: x, z, health 0..1, team, type, squad, target index, seconds since
+/// its last hit as a share of its cooldown (1 is ready), body radius. Returns how many units.
+@export("bh_units")
+pub fn web_units(h: u64, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    let done = write_units(g, mut out)
+    std.hot.try_box_put(h, move g)
+    done
+}
+
+fn write_units(g: Game, mut out: [f32]) -> u32 {
+    let room = out.len() / 9
+    let n = if g.units.len() < room { g.units.len() } else { room }
+    for i in 0..n {
+        let u = g.units[i]
+        let o = i * 9
+        out[o] = u.x
+        out[o + 1] = u.z
+        out[o + 2] = if u.hp > 0.0 { u.hp / u.stats.hp } else { 0.0 }
+        out[o + 3] = u.team.to_f32()
+        out[o + 4] = u.kind.to_f32()
+        out[o + 5] = u.squad.to_f32()
+        out[o + 6] = u.target.to_f32()
+        out[o + 7] = 1.0 - u.wait * u.stats.rate
+        out[o + 8] = u.stats.size
+    }
+    n.to_u32()
+}
+
+/// Writes 5 numbers per squad: id, type, x, z, price. Returns how many squads.
+@export("bh_squads")
+pub fn web_squads(h: u64, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    let done = write_squads(g, mut out)
+    std.hot.try_box_put(h, move g)
+    done
+}
+
+fn write_squads(g: Game, mut out: [f32]) -> u32 {
+    let room = out.len() / 5
+    let n = if g.squads.len() < room { g.squads.len() } else { room }
+    for i in 0..n {
+        let s = g.squads[i]
+        let o = i * 5
+        out[o] = s.id.to_f32()
+        out[o + 1] = s.kind.to_f32()
+        out[o + 2] = s.x
+        out[o + 3] = s.z
+        out[o + 4] = s.price.to_f32()
+    }
+    n.to_u32()
+}
+
+/// Writes a type's squad price, health, damage, hits per second, range, speed and body radius.
+@export("bh_type")
+pub fn web_type(kind: u32, mut out: [f32]) -> bool {
+    if kind.to_u64() >= ALL_TYPES || out.len() < 7 { return false }
+    let s = base_stats(kind.to_u64())
+    out[0] = squad_price(s).to_f32()
+    out[1] = s.hp
+    out[2] = s.damage
+    out[3] = s.rate
+    out[4] = s.range
+    out[5] = s.speed
+    out[6] = s.size
+    true
+}
