@@ -1,0 +1,199 @@
+namespace blood_horde
+
+/// One unit's genes. Each is a multiplier on what its type can do; 1.0 is the type's own value.
+@derive(Copy)
+pub struct Genes {
+    pub hp: f32
+    pub damage: f32
+    pub rate: f32
+    pub range: f32
+    pub speed: f32
+}
+
+pub const GENE_MIN: f32 = 0.4
+pub const GENE_MAX: f32 = 10.0
+
+/// What the player asks a squad to become. It decides how its units are scored.
+@derive(Copy, Eq)
+pub enum Goal {
+    HitHarder
+    GoFaster
+    LastLonger
+    AllRound
+}
+
+pub const GOALS: u64 = 4
+
+pub fn goal_of(code: u64) -> Goal {
+    match code {
+        0 => .HitHarder,
+        1 => .GoFaster,
+        2 => .LastLonger,
+        _ => .AllRound,
+    }
+}
+
+/// A breeding population: one unit type raised for one goal. Squads of the same type and goal
+/// share it, and it lasts for the whole game.
+pub struct Strain {
+    pub kind: u64
+    pub goal: Goal
+    pub generation: u32
+    pub pop: Vec<Genes>
+}
+
+/// What a unit did in one round, and the genes it did it with.
+@derive(Copy)
+pub struct Record {
+    pub genes: Genes
+    pub dealt: f32
+    /// Damage per second while it had someone in reach.
+    pub force: f32
+    pub soaked: f32
+    /// Damage it took plus health it had left: all the punishment it could take.
+    pub toughness: f32
+    /// Average metres per second while it was moving.
+    pub pace: f32
+    /// Seconds it stayed alive.
+    pub lived: f32
+    pub survived: bool
+}
+
+pub const PLAIN: Genes = Genes { hp: 1.0, damage: 1.0, rate: 1.0, range: 1.0, speed: 1.0 }
+
+fn limit(x: f32) -> f32 { if x > GENE_MIN { if x < GENE_MAX { x } else { GENE_MAX } } else { GENE_MIN } }
+
+fn fourth_root(x: f32) -> f32 { x.sqrt().sqrt() }
+
+/// Turns genes into fighting stats. Two trade-offs stop one gene being free: tougher bodies are
+/// bigger and slower, and heavier hits take longer to swing.
+pub fn express(kind: u64, g: Genes) -> Stats {
+    let b = base_stats(kind)
+    let bulk = fourth_root(g.hp)
+    Stats {
+        hp: b.hp * g.hp,
+        damage: b.damage * g.damage,
+        rate: b.rate * g.rate / fourth_root(g.damage),
+        range: b.range * g.range,
+        speed: b.speed * g.speed / bulk,
+        size: b.size * bulk,
+    }
+}
+
+const SPREAD: f32 = 0.05
+
+fn vary(mut r: std.rand.Rng, x: f32, spread: f32) -> f32 { limit(x * (1.0 + r.normal_f32() * spread)) }
+
+fn vary_all(mut r: std.rand.Rng, g: Genes, spread: f32) -> Genes {
+    Genes {
+        hp: vary(mut r, g.hp, spread),
+        damage: vary(mut r, g.damage, spread),
+        rate: vary(mut r, g.rate, spread),
+        range: vary(mut r, g.range, spread),
+        speed: vary(mut r, g.speed, spread),
+    }
+}
+
+pub fn new_strain(mut r: std.rand.Rng, kind: u64, goal: Goal) -> Strain {
+    let pop: Vec<Genes> = []
+    for _ in 0..SQUAD_SIZE { pop.push(vary_all(mut r, PLAIN, SPREAD)) }
+    Strain { kind: kind, goal: goal, generation: 1, pop: pop }
+}
+
+pub fn mean_genes(pop: [Genes]) -> Genes {
+    let m = Genes { hp: 0.0, damage: 0.0, rate: 0.0, range: 0.0, speed: 0.0 }
+    let n = pop.len().to_f32()
+    if pop.len() == 0 { return PLAIN }
+    for g in pop {
+        m.hp += g.hp / n
+        m.damage += g.damage / n
+        m.rate += g.rate / n
+        m.range += g.range / n
+        m.speed += g.speed / n
+    }
+    m
+}
+
+/// Price of a squad with these average genes. It rises and falls with fighting strength, but only
+/// by the 0.4 power of it, so an improved squad is dearer and still better value. It stops at half
+/// the budget, so there is always room for two squads.
+pub fn strain_price(kind: u64, mean: Genes) -> u32 {
+    let base = base_stats(kind)
+    let ratio = power(express(kind, mean)) / power(base)
+    let raw = squad_price(base).to_f32() * std.f32.pow(ratio, 0.4)
+    std.num.min((raw / 5.0 + 0.5).to_u32() * 5, BUDGET / 2)
+}
+
+fn share(x: f32, top: f32) -> f32 { if top > 0.0 { x / top } else { 0.0 } }
+
+/// Scores each unit from 0 to 1: 70% for its goal, 30% for helping to win. Both are measured
+/// against the best unit of the same strain, so units compete with their siblings.
+pub fn score_all(goal: Goal, records: [Record]) -> Vec<f32> {
+    let dealt: f32 = 0.0
+    let force: f32 = 0.0
+    let soaked: f32 = 0.0
+    let tough: f32 = 0.0
+    let pace: f32 = 0.0
+    let lived: f32 = 0.0
+    for r in records {
+        dealt = std.f32.max(dealt, r.dealt)
+        force = std.f32.max(force, r.force)
+        tough = std.f32.max(tough, r.toughness)
+        soaked = std.f32.max(soaked, r.soaked)
+        pace = std.f32.max(pace, r.pace)
+        lived = std.f32.max(lived, r.lived)
+    }
+    let scores: Vec<f32> = []
+    for r in records {
+        let hit = share(r.dealt, dealt)
+        let took = share(r.soaked, soaked)
+        let life = share(r.lived, lived)
+        let help = hit * 0.6 + took * 0.2 + (if r.survived { 0.2 } else { 0.0 })
+        let aim = match goal {
+            .HitHarder => share(r.force, force),
+            .GoFaster => share(r.pace, pace),
+            .LastLonger => life * 0.4 + share(r.toughness, tough) * 0.6,
+            .AllRound => help,
+        }
+        scores.push(aim * 0.7 + help * 0.3)
+    }
+    scores
+}
+
+/// Best units carried on unchanged.
+pub const PARENTS_KEPT: u64 = 4
+
+/// Replaces a strain's population with children of its best units. The best 1 in 20 (at least 4)
+/// are the parents. The top few carry on unchanged; every other child mixes two parents and then
+/// mutates a little. Dead units breed too: they are judged on what they did.
+pub fn breed(mut s: Strain, records: [Record], mut r: std.rand.Rng) {
+    let n = records.len()
+    if n == 0 { return }
+    let scores = score_all(s.goal, records)
+    let order: Vec<u64> = [i for i in 0..n]
+    order.sort_by({ a, b => if scores[a] > scores[b] { Ordering.Less } else if scores[a] < scores[b] { Ordering.Greater } else { Ordering.Equal } })
+    let parents = std.num.min(std.num.max(n / 20, PARENTS_KEPT), n)
+    let next: Vec<Genes> = []
+    for i in 0..std.num.min(PARENTS_KEPT, n) { next.push(records[order[i]].genes) }
+    while next.len() < SQUAD_SIZE {
+        let a = records[order[r.below(std.num.max(parents, 1))]].genes
+        let b = records[order[r.below(std.num.max(parents, 1))]].genes
+        next.push(child_of(a, b, mut r))
+    }
+    s.pop = next
+    s.generation += 1
+}
+
+/// Takes each gene from one parent or the other, then mutates it a little.
+fn child_of(a: Genes, b: Genes, mut r: std.rand.Rng) -> Genes {
+    let mixed = Genes {
+        hp: either(mut r, a.hp, b.hp),
+        damage: either(mut r, a.damage, b.damage),
+        rate: either(mut r, a.rate, b.rate),
+        range: either(mut r, a.range, b.range),
+        speed: either(mut r, a.speed, b.speed),
+    }
+    vary_all(mut r, mixed, SPREAD)
+}
+
+fn either(mut r: std.rand.Rng, a: f32, b: f32) -> f32 { if r.below(2) == 0 { a } else { b } }

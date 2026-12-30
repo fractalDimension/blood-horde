@@ -8,7 +8,12 @@ pub fn type_name(kind: u64) -> str {
         3 => "Archer",
         4 => "Raider",
         5 => "Spitter",
-        _ => "Ogre",
+        6 => "Hound",
+        7 => "Ogre",
+        8 => "Shieldback",
+        9 => "Berserker",
+        10 => "Hexer",
+        _ => "Warlord",
     }
 }
 

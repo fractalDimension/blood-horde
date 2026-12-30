@@ -36,16 +36,65 @@ pub struct Unit {
     /// Index of the unit it is fighting; its own index when it has none.
     pub target: u32
     pub stats: Stats
+    pub genes: Genes
+    /// What it has done this round, for breeding.
+    pub dealt: f32
+    pub soaked: f32
+    pub walked: f32
+    pub walk_time: f32
+    pub fight_time: f32
+    pub lived: f32
 }
 
 @derive(Copy)
 pub struct Squad {
     pub id: u32
     pub kind: u32
+    pub goal: u32
     pub x: f32
     pub z: f32
     pub price: u32
 }
+
+/// How one strain changed after a round.
+pub struct Change {
+    pub kind: u64
+    pub goal: u64
+    pub generation: u32
+    pub before: Genes
+    pub after: Genes
+    pub price_before: u32
+    pub price_after: u32
+    /// Units scored, shown and hidden.
+    pub tested: u32
+}
+
+@derive(Copy)
+pub struct TrialRecord {
+    pub strain: u32
+    pub record: Record
+}
+
+/// Both sides at one moment of a fight.
+@derive(Copy)
+pub struct Sample {
+    pub time: f32
+    pub ours: f32
+    pub theirs: f32
+    pub our_health: f32
+    pub their_health: f32
+}
+
+pub const SAMPLE_EVERY: f32 = 0.5
+
+pub struct Trial {
+    pub records: Vec<TrialRecord>
+    pub timeline: Vec<Sample>
+}
+
+/// Hidden battles per round, and their coarser time step.
+pub const TRIALS: u64 = 100
+pub const TRIAL_STEP: f32 = 1.0 / 30.0
 
 pub struct Game {
     pub seed: u64
@@ -55,7 +104,21 @@ pub struct Game {
     pub next_squad: u32
     pub squads: Vec<Squad>
     pub units: Vec<Unit>
+    /// One per type and goal, at `strain_index`.
+    pub strains: Vec<Strain>
+    /// What breeding did after the round that just ended.
+    pub changes: Vec<Change>
+    /// Records from this round's hidden battles, each with the strain it belongs to.
+    pub trials: Vec<TrialRecord>
+    /// How the fight went: a sample every half second and one at the end.
+    pub timeline: Vec<Sample>
+    pub clock: f32
+    /// Whether this round's breeding is done.
+    pub bred: bool
+    pub rng: std.rand.Rng
 }
+
+pub fn strain_index(kind: u64, goal: u64) -> u64 { kind * GOALS + goal }
 
 @derive(Copy, Eq)
 pub enum PlaceError {
@@ -67,7 +130,12 @@ pub enum PlaceError {
 }
 
 pub fn Game.new(seed: u64) -> Game {
-    let g = Game { seed: seed, round: 1, money: BUDGET, phase: .Placing, next_squad: 1, squads: [], units: [] }
+    let rng = std.rand.seeded(seed)
+    let strains: Vec<Strain> = []
+    for kind in 0..PLAYER_TYPES {
+        for goal in 0..GOALS { strains.push(new_strain(mut rng, kind, goal_of(goal))) }
+    }
+    let g = Game { seed: seed, round: 1, money: BUDGET, phase: .Placing, next_squad: 1, squads: [], units: [], strains: strains, changes: [], trials: [], timeline: [], clock: 0.0, bred: false, rng: rng }
     g.begin_round()
     g
 }
@@ -78,11 +146,16 @@ pub fn Game.begin_round(mut g: Game) {
     g.phase = .Placing
     g.squads.clear()
     g.units.clear()
+    g.changes.clear()
+    g.trials.clear()
+    g.timeline.clear()
+    g.clock = 0.0
+    g.bred = false
     add_wave(mut g.units, g.seed, g.round)
 }
 
 pub fn new_unit(x: f32, z: f32, team: u32, kind: u32, squad: u32, stats: Stats) -> Unit {
-    Unit { x: x, z: z, hp: stats.hp, wait: 0.0, team: team, kind: kind, squad: squad, target: 0, stats: stats }
+    Unit { x: x, z: z, hp: stats.hp, wait: 0.0, team: team, kind: kind, squad: squad, target: 0, stats: stats, genes: PLAIN, dealt: 0.0, soaked: 0.0, walked: 0.0, walk_time: 0.0, fight_time: 0.0, lived: 0.0 }
 }
 
 /// Enemies in a round. Odd rounds bring more of them; even rounds make each one hit harder.
@@ -91,25 +164,59 @@ pub fn wave_count(round: u32) -> u64 {
     if n > MAX_ENEMIES { MAX_ENEMIES } else { n }
 }
 
-fn uncapped_count(round: u32) -> u64 { 26 + ((round + 1) / 2).to_u64() * 14 }
+fn uncapped_count(round: u32) -> u64 { 40 + ((round + 1) / 2).to_u64() * 10 }
 
 /// Enemies that no longer fit in the wave turn into extra damage, so late odd rounds still harden.
 pub fn wave_damage(round: u32) -> f32 {
     let extra = (uncapped_count(round) - wave_count(round)).to_f32() * 0.01
-    1.0 + (round / 2).to_f32() * 0.15 + extra
+    std.f32.pow(1.12, (round / 2).to_f32()) + extra
 }
 
-pub fn wave_hp(round: u32) -> f32 { 1.0 + (round / 2).to_f32() * 0.08 }
+pub fn wave_hp(round: u32) -> f32 { std.f32.pow(1.12, (round / 2).to_f32()) }
 
-/// Adds the enemies for `round`. The same seed and round always give the same wave, so a lost
+/// Enemy types in play at the start, and rounds between new arrivals. All 8 are in by round 19.
+pub const FIRST_ENEMY_TYPES: u64 = 2
+pub const NEW_ENEMY_EVERY: u32 = 3
+
+pub fn enemy_types(round: u32) -> u64 {
+    std.num.min(FIRST_ENEMY_TYPES + ((round - 1) / NEW_ENEMY_EVERY).to_u64(), ALL_TYPES - PLAYER_TYPES)
+}
+
+/// How common each enemy type is once it has joined.
+fn enemy_weight(kind: u64) -> u64 {
+    match kind {
+        4 => 40,
+        5 => 18,
+        6 => 18,
+        7 => 6,
+        8 => 10,
+        9 => 12,
+        10 => 9,
+        _ => 1,
+    }
+}
+
+fn pick_enemy(mut rng: std.rand.Rng, types: u64) -> u64 {
+    let total: u64 = 0
+    for i in 0..types { total += enemy_weight(PLAYER_TYPES + i) }
+    let roll = rng.below(std.num.max(total, 1))
+    for i in 0..types {
+        let w = enemy_weight(PLAYER_TYPES + i)
+        if roll < w { return PLAYER_TYPES + i }
+        roll -= w
+    }
+    PLAYER_TYPES
+}
+
+/// Adds the enemies for `round`. The newest type always shows up at least twice. The same seed and round always give the same wave, so a lost
 /// round can be tried again against the same army.
 pub fn add_wave(mut units: Vec<Unit>, seed: u64, round: u32) {
     let rng = std.rand.seeded(seed + round.to_u64() * 7919)
     let n = wave_count(round)
     let columns: u64 = 20
+    let types = enemy_types(round)
     for i in 0..n {
-        let roll = rng.below(100)
-        let kind: u64 = if round >= 5 && roll < 12 { 6 } else if round >= 3 && roll < 38 { 5 } else { 4 }
+        let kind = if i == 7 || i == 12 { PLAYER_TYPES + types - 1 } else { pick_enemy(mut rng, types) }
         let s = base_stats(kind)
         s.hp = s.hp * wave_hp(round)
         s.damage = s.damage * wave_damage(round)
@@ -124,33 +231,40 @@ pub fn add_wave(mut units: Vec<Unit>, seed: u64, round: u32) {
 pub const SQUAD_HALF_WIDTH: f32 = 3.6
 pub const SQUAD_HALF_DEPTH: f32 = 2.8
 
+/// What a squad of this type and goal costs now, from the average genes of its strain.
+pub fn Game.price(g: Game, kind: u64, goal: u64) -> u32 {
+    strain_price(kind, mean_genes(g.strains[strain_index(kind, goal)].pop))
+}
+
 /// The price of placing a squad here, or why it is not allowed.
-pub fn Game.quote(g: Game, kind: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
+pub fn Game.quote(g: Game, kind: u64, goal: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
     if g.phase != .Placing { fail .NotPlacing }
-    if kind >= PLAYER_TYPES { fail .UnknownType }
+    if kind >= PLAYER_TYPES || goal >= GOALS { fail .UnknownType }
     let inside = x.abs() <= HALF_WIDTH - SQUAD_HALF_WIDTH && z >= NO_MANS_LAND + SQUAD_HALF_DEPTH && z <= DEPTH - SQUAD_HALF_DEPTH
     // Written as "not inside" so a NaN position is refused too.
     if !inside { fail .OffField }
     for s in g.squads {
         if (s.x - x).abs() < SQUAD_HALF_WIDTH * 2.0 && (s.z - z).abs() < SQUAD_HALF_DEPTH * 2.0 { fail .TooClose }
     }
-    let price = squad_price(base_stats(kind))
+    let price = g.price(kind, goal)
     if price > g.money { fail .TooExpensive }
     price
 }
 
 /// Buys a squad centred on (x, z) and returns its id.
-pub fn Game.place(mut g: Game, kind: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
-    let price = g.quote(kind, x, z)?
-    let stats = base_stats(kind)
+pub fn Game.place(mut g: Game, kind: u64, goal: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
+    let price = g.quote(kind, goal, x, z)?
     g.money -= price
     let id = g.next_squad
     g.next_squad += 1
-    g.squads.push(Squad { id: id, kind: kind.to_u32(), x: x, z: z, price: price })
+    g.squads.push(Squad { id: id, kind: kind.to_u32(), goal: goal.to_u32(), x: x, z: z, price: price })
     for i in 0..SQUAD_SIZE {
         let ux = x + ((i % 5).to_f32() - 2.0) * 1.6
         let uz = z + ((i / 5).to_f32() - 1.5) * 1.6
-        g.units.push(new_unit(ux, uz, 0, kind.to_u32(), id, stats))
+        let genes = g.strains[strain_index(kind, goal)].pop[i]
+        let u = new_unit(ux, uz, 0, kind.to_u32(), id, express(kind, genes))
+        u.genes = genes
+        g.units.push(u)
     }
     id
 }
@@ -196,12 +310,16 @@ pub fn Game.alive(g: Game, team: u32) -> u32 {
 /// so neither side gains from being earlier in the list.
 pub fn Game.step(mut g: Game, dt: f32) {
     if g.phase != .Fighting { return }
+    if g.clock >= g.timeline.len().to_f32() * SAMPLE_EVERY { g.sample() }
+    g.clock += dt
     let n = g.units.len()
+    let dealt: Vec<f32> = Vec.filled(n, 0.0)
     let hurt: Vec<f32> = Vec.filled(n, 0.0)
     let before = g.units.clone()
     for i in 0..n {
         let u = before[i]
         if u.hp <= 0.0 { continue }
+        u.lived += dt
         let best: f32 = 1000000000.0
         let foe = n
         let push_x: f32 = 0.0
@@ -233,11 +351,17 @@ pub fn Game.step(mut g: Game, dt: f32) {
             let reach = u.stats.range + u.stats.size + o.stats.size
             if d > reach {
                 let k = u.stats.speed * dt / d
+                u.walked += u.stats.speed * dt
+                u.walk_time += dt
                 u.x += (o.x - u.x) * k
                 u.z += (o.z - u.z) * k
-            } else if u.wait <= 0.0 {
-                hurt[foe] = hurt[foe] + u.stats.damage
-                u.wait = 1.0 / u.stats.rate
+            } else {
+                u.fight_time += dt
+                if u.wait <= 0.0 {
+                    hurt[foe] = hurt[foe] + u.stats.damage
+                    dealt[i] = u.stats.damage
+                    u.wait = 1.0 / u.stats.rate
+                }
             }
         } else {
             u.target = i.to_u32()
@@ -249,6 +373,8 @@ pub fn Game.step(mut g: Game, dt: f32) {
     for i in 0..n {
         let u = g.units[i]
         if u.hp > 0.0 {
+            u.soaked += std.f32.min(hurt[i], u.hp)
+            u.dealt += dealt[i]
             u.hp = u.hp - hurt[i]
             g.units[i] = u
         }
@@ -262,6 +388,109 @@ pub fn Game.step(mut g: Game, dt: f32) {
     } else if ours == 0 {
         g.phase = .Lost
     }
+    if g.phase != .Fighting { g.sample() }
+}
+
+fn Game.sample(mut g: Game) {
+    let s = Sample { time: g.clock, ours: 0.0, theirs: 0.0, our_health: 0.0, their_health: 0.0 }
+    for u in g.units {
+        if u.hp <= 0.0 { continue }
+        if u.team == 0 {
+            s.ours += 1.0
+            s.our_health += u.hp
+        } else {
+            s.theirs += 1.0
+            s.their_health += u.hp
+        }
+    }
+    g.timeline.push(s)
+}
+
+fn record_of(u: Unit) -> Record {
+    Record {
+        genes: u.genes,
+        dealt: u.dealt,
+        force: u.dealt / (u.fight_time + 1.0),
+        soaked: u.soaked,
+        toughness: u.soaked + std.f32.max(u.hp, 0.0),
+        pace: if u.walk_time > 0.0 { u.walked / u.walk_time } else { 0.0 },
+        lived: u.lived,
+        survived: u.hp > 0.0,
+    }
+}
+
+fn Game.records(g: Game) -> Vec<TrialRecord> {
+    let out: Vec<TrialRecord> = []
+    for q in g.squads {
+        let at = strain_index(q.kind.to_u64(), q.goal.to_u64()).to_u32()
+        for u in g.units {
+            if u.team == 0 && u.squad == q.id { out.push(TrialRecord { strain: at, record: record_of(u) }) }
+        }
+    }
+    out
+}
+
+/// Fights one hidden battle and returns what each player unit did and how the fight went. The placement and enemies are
+/// the same as in `g`; each unit is swapped for a new child of its strain. `n` picks the children.
+pub fn Game.trial(g: Game, n: u64) -> Trial {
+    let t = g.clone()
+    let rng = std.rand.seeded(std.rand.splitmix_mix(g.seed + g.round.to_u64() * 1000003) + n)
+    for q in g.squads {
+        let at = strain_index(q.kind.to_u64(), q.goal.to_u64())
+        for i in 0..t.units.len() {
+            let u = t.units[i]
+            if u.team != 0 || u.squad != q.id { continue }
+            let a = g.strains[at].pop[rng.below(SQUAD_SIZE)]
+            let b = g.strains[at].pop[rng.below(SQUAD_SIZE)]
+            u.genes = child_of(a, b, mut rng)
+            u.stats = express(q.kind.to_u64(), u.genes)
+            u.hp = u.stats.hp
+            t.units[i] = u
+        }
+    }
+    t.phase = .Fighting
+    // Ten minutes is far longer than any fight takes; it only guards against one that never ends.
+    let steps: u32 = 0
+    while t.phase == .Fighting && steps < 18000 {
+        t.step(TRIAL_STEP)
+        steps += 1
+    }
+    Trial { records: t.records(), timeline: t.timeline.clone() }
+}
+
+/// Breeds every strain that fought, win or lose, from the shown battle and the hidden ones that
+/// finished. Does nothing the second time in a round.
+pub fn Game.evolve(mut g: Game) -> bool {
+    if g.phase == .Placing || g.phase == .Fighting || g.bred { return false }
+    g.bred = true
+    g.changes.clear()
+    let all = g.records()
+    for t in g.trials { all.push(t) }
+    for kind in 0..PLAYER_TYPES {
+        for goal in 0..GOALS {
+            let at = strain_index(kind, goal)
+            let records: Vec<Record> = []
+            for t in all {
+                if t.strain.to_u64() == at { records.push(t.record) }
+            }
+            if records.len() == 0 { continue }
+            let old = mean_genes(g.strains[at].pop)
+            breed(mut g.strains[at], records, mut g.rng)
+            let new = mean_genes(g.strains[at].pop)
+            g.changes.push(Change {
+                kind: kind,
+                goal: goal,
+                generation: g.strains[at].generation,
+                before: old,
+                after: new,
+                price_before: strain_price(kind, old),
+                price_after: strain_price(kind, new),
+                tested: records.len().to_u32(),
+            })
+        }
+    }
+    g.trials.clear()
+    true
 }
 
 fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
@@ -269,6 +498,7 @@ fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi 
 /// Leaves a finished round. A win moves on; anything else faces the same wave again.
 pub fn Game.next(mut g: Game) -> bool {
     if g.phase == .Placing || g.phase == .Fighting { return false }
+    g.evolve()
     if g.phase == .Won { g.round += 1 }
     g.begin_round()
     true

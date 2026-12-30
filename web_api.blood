@@ -16,18 +16,18 @@ pub fn web_free(h: u64) -> bool { std.hot.try_box_drop<Game>(h) }
 /// Squad id, or a negative reason: -1 not placing, -2 unknown type, -3 off the field, -4 too close
 /// to another squad, -5 too expensive.
 @export("bh_place")
-pub fn web_place(h: u64, kind: u32, x: f32, z: f32) -> i32 {
-    std.hot.try_with_box_mut<Game, i32>(h, { mut g => place_code(mut g, kind, x, z) }) ?? -1
+pub fn web_place(h: u64, kind: u32, goal: u32, x: f32, z: f32) -> i32 {
+    std.hot.try_with_box_mut<Game, i32>(h, { mut g => place_code(mut g, kind, goal, x, z) }) ?? -1
 }
 
 /// The price of placing here, or the same negative reasons as `bh_place`. Changes nothing.
 @export("bh_quote")
-pub fn web_quote(h: u64, kind: u32, x: f32, z: f32) -> i32 {
-    std.hot.try_with_box<Game, i32>(h, { g => quote_code(g, kind, x, z) }) ?? -1
+pub fn web_quote(h: u64, kind: u32, goal: u32, x: f32, z: f32) -> i32 {
+    std.hot.try_with_box<Game, i32>(h, { g => quote_code(g, kind, goal, x, z) }) ?? -1
 }
 
-fn quote_code(g: Game, kind: u32, x: f32, z: f32) -> i32 {
-    match (try g.quote(kind.to_u64(), x, z)) {
+fn quote_code(g: Game, kind: u32, goal: u32, x: f32, z: f32) -> i32 {
+    match (try g.quote(kind.to_u64(), goal.to_u64(), x, z)) {
         .Ok(v) => v.to_i32(),
         .Err(e) => reason(e),
     }
@@ -43,8 +43,8 @@ fn reason(e: PlaceError) -> i32 {
     }
 }
 
-fn place_code(mut g: Game, kind: u32, x: f32, z: f32) -> i32 {
-    match (try g.place(kind.to_u64(), x, z)) {
+fn place_code(mut g: Game, kind: u32, goal: u32, x: f32, z: f32) -> i32 {
+    match (try g.place(kind.to_u64(), goal.to_u64(), x, z)) {
         .Ok(v) => v.to_i32(),
         .Err(e) => reason(e),
     }
@@ -85,10 +85,11 @@ fn phase_code(p: Phase) -> f32 {
     }
 }
 
-/// Writes phase, round, money, budget, player units alive, enemies alive.
+/// Writes phase, round, money, budget, player units alive, enemies alive, and how
+/// many enemy types this round draws from.
 @export("bh_info")
 pub fn web_info(h: u64, mut out: [f32]) -> bool {
-    if out.len() < 6 { return false }
+    if out.len() < 7 { return false }
     let .Some(g) = std.hot.try_box_take<Game>(h) else { return false }
     let done = write_info(g, mut out)
     std.hot.try_box_put(h, move g)
@@ -102,6 +103,7 @@ fn write_info(g: Game, mut out: [f32]) -> bool {
     out[3] = BUDGET.to_f32()
     out[4] = g.alive(0).to_f32()
     out[5] = g.alive(1).to_f32()
+    out[6] = enemy_types(g.round).to_f32()
     true
 }
 
@@ -134,7 +136,7 @@ fn write_units(g: Game, mut out: [f32]) -> u32 {
     n.to_u32()
 }
 
-/// Writes 5 numbers per squad: id, type, x, z, price. Returns how many squads.
+/// Writes 6 numbers per squad: id, type, x, z, price, goal. Returns how many squads.
 @export("bh_squads")
 pub fn web_squads(h: u64, mut out: [f32]) -> u32 {
     let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
@@ -144,31 +146,257 @@ pub fn web_squads(h: u64, mut out: [f32]) -> u32 {
 }
 
 fn write_squads(g: Game, mut out: [f32]) -> u32 {
-    let room = out.len() / 5
+    let room = out.len() / 6
     let n = if g.squads.len() < room { g.squads.len() } else { room }
     for i in 0..n {
         let s = g.squads[i]
-        let o = i * 5
+        let o = i * 6
         out[o] = s.id.to_f32()
         out[o + 1] = s.kind.to_f32()
         out[o + 2] = s.x
         out[o + 3] = s.z
         out[o + 4] = s.price.to_f32()
+        out[o + 5] = s.goal.to_f32()
     }
     n.to_u32()
 }
 
-/// Writes a type's squad price, health, damage, hits per second, range, speed and body radius.
+fn write_stats(s: Stats, mut out: [f32], at: u64) {
+    out[at] = s.hp
+    out[at + 1] = s.damage
+    out[at + 2] = s.rate
+    out[at + 3] = s.range
+    out[at + 4] = s.speed
+}
+
+/// Writes a type's unevolved health, damage, hits per second, range and speed.
 @export("bh_type")
 pub fn web_type(kind: u32, mut out: [f32]) -> bool {
-    if kind.to_u64() >= ALL_TYPES || out.len() < 7 { return false }
-    let s = base_stats(kind.to_u64())
-    out[0] = squad_price(s).to_f32()
-    out[1] = s.hp
-    out[2] = s.damage
-    out[3] = s.rate
-    out[4] = s.range
-    out[5] = s.speed
-    out[6] = s.size
+    if kind.to_u64() >= ALL_TYPES || out.len() < 5 { return false }
+    write_stats(base_stats(kind.to_u64()), mut out, 0)
     true
+}
+
+/// Writes a strain's average health, damage, hits per second, range and speed, then its squad
+/// price, generation and five average genes.
+@export("bh_strain")
+pub fn web_strain(h: u64, kind: u32, goal: u32, mut out: [f32]) -> bool {
+    if kind.to_u64() >= PLAYER_TYPES || goal.to_u64() >= GOALS || out.len() < 12 { return false }
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return false }
+    write_strain(g, kind.to_u64(), goal.to_u64(), mut out)
+    std.hot.try_box_put(h, move g)
+    true
+}
+
+fn write_genes(g: Genes, mut out: [f32], at: u64) {
+    out[at] = g.hp
+    out[at + 1] = g.damage
+    out[at + 2] = g.rate
+    out[at + 3] = g.range
+    out[at + 4] = g.speed
+}
+
+/// Writes five genes per unit, in the order of `bh_units`, so the page can shape each body.
+@export("bh_genes")
+pub fn web_genes(h: u64, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    let n = std.num.min(g.units.len(), out.len() / 5)
+    for i in 0..n { write_genes(g.units[i].genes, mut out, i * 5) }
+    std.hot.try_box_put(h, move g)
+    n.to_u32()
+}
+
+fn write_strain(g: Game, kind: u64, goal: u64, mut out: [f32]) {
+    let at = strain_index(kind, goal)
+    write_stats(express(kind, mean_genes(g.strains[at].pop)), mut out, 0)
+    out[5] = g.price(kind, goal).to_f32()
+    out[6] = g.strains[at].generation.to_f32()
+    write_genes(mean_genes(g.strains[at].pop), mut out, 7)
+}
+
+/// Writes 16 numbers for each strain that bred after the last round: type, goal, new generation,
+/// five average genes before, five after, price before, price after, units
+/// scored. Returns how many strains.
+@export("bh_changes")
+pub fn web_changes(h: u64, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    let done = write_changes(g, mut out)
+    std.hot.try_box_put(h, move g)
+    done
+}
+
+fn write_changes(g: Game, mut out: [f32]) -> u32 {
+    let room = out.len() / 16
+    let n = if g.changes.len() < room { g.changes.len() } else { room }
+    for i in 0..n {
+        let c = g.changes[i]
+        let o = i * 16
+        out[o] = c.kind.to_f32()
+        out[o + 1] = c.goal.to_f32()
+        out[o + 2] = c.generation.to_f32()
+        write_genes(c.before, mut out, o + 3)
+        write_genes(c.after, mut out, o + 8)
+        out[o + 13] = c.price_before.to_f32()
+        out[o + 14] = c.price_after.to_f32()
+        out[o + 15] = c.tested.to_f32()
+    }
+    n.to_u32()
+}
+
+/// Numbers in a saved game: version, round, then for each strain its generation and genes.
+const SAVE_LEN: u64 = 2 + PLAYER_TYPES * GOALS * (1 + SQUAD_SIZE * 5)
+const SAVE_VERSION: f32 = 1.0
+
+/// Writes the round to play next and every strain. Returns how many numbers, or 0 if there is no
+/// room. Squads on the field are not saved.
+@export("bh_save")
+pub fn web_save(h: u64, mut out: [f32]) -> u32 {
+    if out.len() < SAVE_LEN { return 0 }
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    write_save(g, mut out)
+    std.hot.try_box_put(h, move g)
+    SAVE_LEN.to_u32()
+}
+
+fn write_save(g: Game, mut out: [f32]) {
+    out[0] = SAVE_VERSION
+    out[1] = (if g.phase == .Won { g.round + 1 } else { g.round }).to_f32()
+    let o: u64 = 2
+    for s in g.strains {
+        out[o] = s.generation.to_f32()
+        o += 1
+        for x in s.pop {
+            out[o] = x.hp
+            out[o + 1] = x.damage
+            out[o + 2] = x.rate
+            out[o + 3] = x.range
+            out[o + 4] = x.speed
+            o += 5
+        }
+    }
+}
+
+/// Starts a game from a save, or returns 0 if the save is not one this version can read.
+@export("bh_load")
+pub fn web_load(seed: u64, save: [f32]) -> u64 {
+    if save.len() != SAVE_LEN || save[0] != SAVE_VERSION { return 0 }
+    if !(save[1] >= 1.0 && save[1] < 100000.0) { return 0 }
+    for x in save {
+        if !(x > 0.0 && x < 1000000.0) { return 0 }
+    }
+    let g = Game.new(seed)
+    g.round = save[1].to_u32()
+    let o: u64 = 2
+    for i in 0..g.strains.len() {
+        g.strains[i].generation = save[o].to_u32()
+        o += 1
+        for j in 0..SQUAD_SIZE {
+            g.strains[i].pop[j] = Genes { hp: limit(save[o]), damage: limit(save[o + 1]), rate: limit(save[o + 2]), range: limit(save[o + 3]), speed: limit(save[o + 4]) }
+            o += 5
+        }
+    }
+    g.begin_round()
+    match std.hot.try_box_new(move g) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+/// Numbers per trial record: strain, five genes, then what the unit did.
+const RECORD_LEN: u64 = 13
+
+/// Fights hidden battle `n`. Writes how many unit records and timeline samples follow, then 13
+/// numbers per record for `bh_add_trial`, then 5 per sample. Returns how many numbers in all.
+@export("bh_trial")
+pub fn web_trial(h: u64, n: u32, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    let trial = g.trial(n.to_u64())
+    std.hot.try_box_put(h, move g)
+    let count = trial.records.len()
+    let total = 2 + count * RECORD_LEN + trial.timeline.len() * SAMPLE_LEN
+    if out.len() < total { return 0 }
+    out[0] = count.to_f32()
+    out[1] = trial.timeline.len().to_f32()
+    for i in 0..count {
+        let t = trial.records[i]
+        let o = 2 + i * RECORD_LEN
+        out[o] = t.strain.to_f32()
+        out[o + 1] = t.record.genes.hp
+        out[o + 2] = t.record.genes.damage
+        out[o + 3] = t.record.genes.rate
+        out[o + 4] = t.record.genes.range
+        out[o + 5] = t.record.genes.speed
+        out[o + 6] = t.record.dealt
+        out[o + 7] = t.record.force
+        out[o + 8] = t.record.soaked
+        out[o + 9] = t.record.toughness
+        out[o + 10] = t.record.pace
+        out[o + 11] = t.record.lived
+        out[o + 12] = if t.record.survived { 1.0 } else { 0.0 }
+    }
+    write_timeline(trial.timeline, mut out, 2 + count * RECORD_LEN)
+    total.to_u32()
+}
+
+/// Numbers per timeline sample: seconds, our units, enemy units, our health, enemy health.
+const SAMPLE_LEN: u64 = 5
+
+fn write_timeline(samples: [Sample], mut out: [f32], at: u64) {
+    for i in 0..samples.len() {
+        let s = samples[i]
+        let o = at + i * SAMPLE_LEN
+        out[o] = s.time
+        out[o + 1] = s.ours
+        out[o + 2] = s.theirs
+        out[o + 3] = s.our_health
+        out[o + 4] = s.their_health
+    }
+}
+
+/// Writes the shown battle's timeline. Returns how many samples, or 0 if there is no room.
+@export("bh_timeline")
+pub fn web_timeline(h: u64, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    let n = if out.len() / SAMPLE_LEN < g.timeline.len() { 0 } else { g.timeline.len() }
+    if n > 0 { write_timeline(g.timeline, mut out, 0) }
+    std.hot.try_box_put(h, move g)
+    n.to_u32()
+}
+
+/// Adds a finished hidden battle to this round's breeding. Refused once breeding is done.
+@export("bh_add_trial")
+pub fn web_add_trial(h: u64, data: [f32]) -> bool {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return false }
+    let ok = add_trial(mut g, data)
+    std.hot.try_box_put(h, move g)
+    ok
+}
+
+fn add_trial(mut g: Game, data: [f32]) -> bool {
+    if g.bred || g.phase == .Placing || data.len() % RECORD_LEN != 0 { return false }
+    for x in data {
+        if !(x >= 0.0 && x < 100000000.0) { return false }
+    }
+    for i in 0..data.len() / RECORD_LEN {
+        let o = i * RECORD_LEN
+        let genes = Genes { hp: limit(data[o + 1]), damage: limit(data[o + 2]), rate: limit(data[o + 3]), range: limit(data[o + 4]), speed: limit(data[o + 5]) }
+        let record = Record {
+            genes: genes,
+            dealt: data[o + 6],
+            force: data[o + 7],
+            soaked: data[o + 8],
+            toughness: data[o + 9],
+            pace: data[o + 10],
+            lived: data[o + 11],
+            survived: data[o + 12] > 0.5,
+        }
+        g.trials.push(TrialRecord { strain: data[o].to_u32(), record: record })
+    }
+    true
+}
+
+/// Breeds the squads once the round is over. The page calls it when the hidden battles are in.
+@export("bh_evolve")
+pub fn web_evolve(h: u64) -> bool {
+    std.hot.try_with_box_mut<Game, bool>(h, { mut g => g.evolve() }) ?? false
 }

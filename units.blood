@@ -19,9 +19,9 @@ pub struct Stats {
 /// Units bought together as one squad.
 pub const SQUAD_SIZE: u64 = 20
 
-/// Player types are 0..4 and enemy types are 4..7.
+/// Player types are 0..4 and enemy types are 4..12.
 pub const PLAYER_TYPES: u64 = 4
-pub const ALL_TYPES: u64 = 7
+pub const ALL_TYPES: u64 = 12
 
 pub fn base_stats(kind: u64) -> Stats {
     match kind {
@@ -33,10 +33,21 @@ pub fn base_stats(kind: u64) -> Stats {
         2 => Stats { hp: 260.0, damage: 24.0, rate: 0.7, range: 0.6, speed: 2.6, size: 0.8 },
         // Archer: hits from far away, dies quickly.
         3 => Stats { hp: 45.0, damage: 9.0, rate: 0.8, range: 14.0, speed: 3.6, size: 0.42 },
-        // Raider, Spitter and Ogre: the enemy.
+        // The enemy, in the order they join. Raider and Spitter are there from the start.
         4 => Stats { hp: 85.0, damage: 9.0, rate: 1.0, range: 0.4, speed: 4.2, size: 0.5 },
         5 => Stats { hp: 45.0, damage: 8.0, rate: 0.7, range: 11.0, speed: 3.4, size: 0.45 },
-        _ => Stats { hp: 420.0, damage: 30.0, rate: 0.6, range: 0.8, speed: 2.4, size: 1.1 },
+        // Hound: races ahead of the rest.
+        6 => Stats { hp: 55.0, damage: 7.0, rate: 1.7, range: 0.3, speed: 9.5, size: 0.45 },
+        // Ogre: big and heavy.
+        7 => Stats { hp: 420.0, damage: 30.0, rate: 0.6, range: 0.8, speed: 2.4, size: 1.1 },
+        // Shieldback: soaks up hits, barely hurts.
+        8 => Stats { hp: 380.0, damage: 6.0, rate: 0.8, range: 0.4, speed: 3.4, size: 0.75 },
+        // Berserker: hits hard and fast, falls quickly.
+        9 => Stats { hp: 60.0, damage: 22.0, rate: 1.5, range: 0.4, speed: 6.0, size: 0.5 },
+        // Hexer: outranges archers.
+        10 => Stats { hp: 50.0, damage: 20.0, rate: 0.4, range: 19.0, speed: 3.0, size: 0.5 },
+        // Warlord: a giant, a few per wave.
+        _ => Stats { hp: 1500.0, damage: 60.0, rate: 0.7, range: 1.2, speed: 2.6, size: 1.7 },
     }
 }
 

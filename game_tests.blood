@@ -29,8 +29,8 @@ test "stronger stats cost more" {
 test "placing spends money and removing refunds it" {
     let g = Game.new(1)
     let enemies = g.units.len()
-    let id = g.place(0, 0.0, 12.0)?
-    assert g.money == BUDGET - squad_price(base_stats(0))
+    let id = g.place(0, 3, 0.0, 12.0)?
+    assert g.money == BUDGET - g.price(0, 3)
     assert g.alive(0) == 20
     assert g.remove(id)
     assert !g.remove(id)
@@ -40,33 +40,33 @@ test "placing spends money and removing refunds it" {
 
 test "bad placements are refused and cost nothing" {
     let g = Game.new(1)
-    assert (try g.place(0, 0.0, -10.0)) is .Err(PlaceError.OffField)
-    assert (try g.place(0, 29.0, 12.0)) is .Err(PlaceError.OffField)
-    assert (try g.place(9, 0.0, 12.0)) is .Err(PlaceError.UnknownType)
-    assert (try g.place(0, 0.0, 0.0 / 0.0)) is .Err(PlaceError.OffField)
+    assert (try g.place(0, 3, 0.0, -10.0)) is .Err(PlaceError.OffField)
+    assert (try g.place(0, 3, 29.0, 12.0)) is .Err(PlaceError.OffField)
+    assert (try g.place(9, 3, 0.0, 12.0)) is .Err(PlaceError.UnknownType)
+    assert (try g.place(0, 3, 0.0, 0.0 / 0.0)) is .Err(PlaceError.OffField)
     assert g.money == BUDGET
-    g.place(0, 0.0, 12.0)?
-    assert (try g.place(0, 1.0, 12.0)) is .Err(PlaceError.TooClose)
+    g.place(0, 3, 0.0, 12.0)?
+    assert (try g.place(0, 3, 1.0, 12.0)) is .Err(PlaceError.TooClose)
     assert g.squads.len() == 1
 }
 
 test "the budget runs out" {
     let g = Game.new(1)
-    g.place(2, -20.0, 12.0)?
-    g.place(2, -10.0, 12.0)?
-    g.place(2, 0.0, 12.0)?
-    assert (try g.place(2, 10.0, 12.0)) is .Err(PlaceError.TooExpensive)
+    g.place(2, 3, -20.0, 12.0)?
+    g.place(2, 3, -10.0, 12.0)?
+    g.place(2, 3, 0.0, 12.0)?
+    assert (try g.place(2, 3, 10.0, 12.0)) is .Err(PlaceError.TooExpensive)
 }
 
 test "a round needs a squad and then locks placement" {
     let g = Game.new(1)
     assert !g.start()
-    let id = g.place(0, 0.0, 12.0)?
+    let id = g.place(0, 3, 0.0, 12.0)?
     assert g.start()
     assert !g.start()
     assert !g.remove(id)
     assert !g.next()
-    assert (try g.place(0, 10.0, 12.0)) is .Err(PlaceError.NotPlacing)
+    assert (try g.place(0, 3, 10.0, 12.0)) is .Err(PlaceError.NotPlacing)
 }
 
 test "a fight always ends with one side gone" {
@@ -74,8 +74,8 @@ test "a fight always ends with one side gone" {
         let g = Game.new(seed)
         g.round = seed.to_u32() * 3
         g.begin_round()
-        g.place(3, 0.0, 20.0)?
-        g.place(0, 0.0, 10.0)?
+        g.place(3, 3, 0.0, 20.0)?
+        g.place(0, 3, 0.0, 10.0)?
         assert g.start()
         assert fight(mut g) < 18000
         assert g.phase != .Fighting
@@ -86,7 +86,7 @@ test "a fight always ends with one side gone" {
 test "winning moves on, losing repeats the same wave, money resets" {
     let g = Game.new(3)
     let first_x = g.units[0].x
-    g.place(3, 0.0, 12.0)?
+    g.place(3, 3, 0.0, 12.0)?
     g.start()
     g.phase = .Lost
     assert g.next()
@@ -119,4 +119,171 @@ test "equal armies trade evenly" {
     g.phase = .Fighting
     fight(mut g)
     assert g.phase == .Draw
+}
+
+fn record(genes: Genes, dealt: f32, pace: f32) -> Record {
+    Record { genes: genes, dealt: dealt, force: dealt / 10.0, soaked: 10.0, toughness: 10.0, pace: pace, lived: 10.0, survived: false }
+}
+
+test "better genes raise the price by less than the strength" {
+    for kind in 0..PLAYER_TYPES {
+        let g = PLAIN
+        assert strain_price(kind, g) == squad_price(base_stats(kind))
+        g.damage = 2.0
+        g.hp = 2.0
+        let price = strain_price(kind, g).to_f32() / strain_price(kind, PLAIN).to_f32()
+        let strength = power(express(kind, g)) / power(base_stats(kind))
+        assert price > 1.1
+        assert price < strength
+    }
+}
+
+test "tougher is slower and heavier hits swing slower" {
+    let g = PLAIN
+    g.hp = 2.0
+    g.damage = 2.0
+    let s = express(0, g)
+    assert s.speed < base_stats(0).speed
+    assert s.rate < base_stats(0).rate
+    assert s.damage * s.rate > base_stats(0).damage * base_stats(0).rate
+}
+
+test "the goal decides who scores best" {
+    let hitter = record(PLAIN, 100.0, 4.0)
+    let sprinter = record(PLAIN, 60.0, 9.0)
+    let hits = score_all(.HitHarder, [hitter, sprinter])
+    let runs = score_all(.GoFaster, [hitter, sprinter])
+    assert hits[0] > hits[1]
+    assert runs[1] > runs[0]
+}
+
+test "breeding for speed makes a strain faster" {
+    let rng = std.rand.seeded(5)
+    let s = new_strain(mut rng, 0, .GoFaster)
+    let before = express(0, mean_genes(s.pop)).speed
+    for _ in 0..10 {
+        let records: Vec<Record> = [record(g, 10.0, express(0, g).speed) for g in s.pop]
+        breed(mut s, records, mut rng)
+    }
+    assert s.pop.len() == SQUAD_SIZE
+    assert s.generation == 11
+    assert express(0, mean_genes(s.pop)).speed > before * 1.2
+}
+
+test "genes stay in bounds" {
+    let rng = std.rand.seeded(9)
+    let s = new_strain(mut rng, 2, .HitHarder)
+    for _ in 0..200 {
+        let records: Vec<Record> = [record(g, g.damage, 1.0) for g in s.pop]
+        breed(mut s, records, mut rng)
+    }
+    for g in s.pop {
+        assert g.damage >= GENE_MIN && g.damage <= GENE_MAX
+        assert g.hp >= GENE_MIN && g.hp <= GENE_MAX
+    }
+}
+
+test "only squads that fought evolve, and genes outlast the round" {
+    let g = Game.new(4)
+    let idle = g.strains[strain_index(1, 0)].pop[0].hp
+    g.place(0, 0, 0.0, 12.0)?
+    g.place(0, 0, 10.0, 12.0)?
+    g.start()
+    fight(mut g)
+    assert g.evolve()
+    assert !g.evolve()
+    assert g.changes.len() == 1
+    assert g.strains[strain_index(0, 0)].generation == 2
+    assert g.strains[strain_index(1, 0)].generation == 1
+    assert g.strains[strain_index(1, 0)].pop[0].hp == idle
+    let bred = g.strains[strain_index(0, 0)].pop[7].damage
+    assert g.next()
+    assert g.money == BUDGET
+    assert g.strains[strain_index(0, 0)].pop[7].damage == bred
+}
+
+test "a save brings back the round and every gene" {
+    let g = Game.new(4)
+    g.place(3, 0, 0.0, 12.0)?
+    g.start()
+    fight(mut g)
+    let save: Vec<f32> = Vec.filled(SAVE_LEN, 0.0)
+    write_save(g, mut save)
+    let h = web_load(99, save)
+    assert h != 0
+    let copy: Vec<f32> = Vec.filled(SAVE_LEN, 0.0)
+    assert web_save(h, mut copy) == SAVE_LEN.to_u32()
+    for i in 0..SAVE_LEN { assert copy[i] == save[i] }
+    assert web_free(h)
+    save[40] = 0.0 / 0.0
+    assert web_load(99, save) == 0
+    assert web_load(99, [1.0, 1.0]) == 0
+}
+
+test "new enemy types join over time up to a limit" {
+    assert enemy_types(1) == 2
+    assert enemy_types(4) == 3
+    assert enemy_types(1000) == ALL_TYPES - PLAYER_TYPES
+    for r in 1..40 {
+        let round = r.to_u32()
+        let units: Vec<Unit> = []
+        add_wave(mut units, 11, round)
+        let newest = (PLAYER_TYPES + enemy_types(round) - 1).to_u32()
+        let seen = false
+        for u in units {
+            assert u.kind.to_u64() >= PLAYER_TYPES && u.kind <= newest
+            if u.kind == newest { seen = true }
+        }
+        assert seen
+    }
+}
+
+test "hidden battles repeat exactly, differ from each other and leave the game alone" {
+    let g = Game.new(4)
+    g.place(0, 0, 0.0, 12.0)?
+    g.place(3, 0, 10.0, 12.0)?
+    let hp = g.units[g.units.len() - 1].hp
+    let a = g.trial(1).records
+    let again = g.trial(1).records
+    let b = g.trial(2).records
+    assert a.len() == 40
+    assert a[5].record.genes.hp == again[5].record.genes.hp
+    assert a[5].record.dealt == again[5].record.dealt
+    assert a[5].record.genes.hp != b[5].record.genes.hp
+    assert g.units[g.units.len() - 1].hp == hp
+    assert g.phase == .Placing
+}
+
+test "hidden battles count toward breeding and stop once it is done" {
+    let g = Game.new(4)
+    g.place(0, 0, 0.0, 12.0)?
+    let hidden = g.trial(1).records
+    g.start()
+    for t in hidden { g.trials.push(t) }
+    fight(mut g)
+    assert g.evolve()
+    assert g.changes[0].tested == 40
+    assert g.trials.len() == 0
+    let late: Vec<f32> = Vec.filled(RECORD_LEN, 1.0)
+    assert !add_trial(mut g, late)
+}
+
+test "the timeline follows the fight from first to last" {
+    let g = Game.new(4)
+    g.place(3, 0, 0.0, 12.0)?
+    let enemies = g.alive(1).to_f32()
+    g.start()
+    fight(mut g)
+    let n = g.timeline.len()
+    assert n > 3
+    assert g.timeline[0].time == 0.0
+    assert g.timeline[0].ours == 20.0
+    assert g.timeline[0].theirs == enemies
+    for i in 1..n {
+        assert g.timeline[i].time > g.timeline[i - 1].time
+        assert g.timeline[i].ours <= g.timeline[i - 1].ours
+        assert g.timeline[i].their_health <= g.timeline[i - 1].their_health
+    }
+    assert g.timeline[n - 1].ours == g.alive(0).to_f32()
+    assert g.timeline[n - 1].theirs == g.alive(1).to_f32()
 }
