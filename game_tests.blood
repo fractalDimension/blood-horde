@@ -54,7 +54,6 @@ test "the budget runs out" {
     let g = Game.new(1)
     g.place(2, 3, -20.0, 12.0)?
     g.place(2, 3, -10.0, 12.0)?
-    g.place(2, 3, 0.0, 12.0)?
     assert (try g.place(2, 3, 10.0, 12.0)) is .Err(PlaceError.TooExpensive)
 }
 
@@ -103,10 +102,10 @@ test "winning moves on, losing repeats the same wave, money resets" {
 test "waves never get easier" {
     for r in 1..60 {
         let round = r.to_u32()
-        assert wave_count(round + 1) >= wave_count(round)
+        assert wave_size(round + 1) >= wave_size(round)
         assert wave_damage(round + 1) >= wave_damage(round)
-        assert wave_count(round + 1) <= MAX_ENEMIES
-        assert wave_count(round + 1) > wave_count(round) || wave_damage(round + 1) > wave_damage(round)
+        assert wave_size(round + 1) <= MAX_ENEMIES
+        assert wave_size(round + 1) > wave_size(round) || wave_damage(round + 1) > wave_damage(round)
     }
 }
 
@@ -223,20 +222,17 @@ test "a save brings back the round and every gene" {
 }
 
 test "new enemy types join over time up to a limit" {
-    assert enemy_types(1) == 2
-    assert enemy_types(4) == 3
+    assert enemy_types(1) == 3
+    assert enemy_types(4) == 4
     assert enemy_types(1000) == ALL_TYPES - PLAYER_TYPES
     for r in 1..40 {
         let round = r.to_u32()
         let units: Vec<Unit> = []
         add_wave(mut units, 11, round)
         let newest = (PLAYER_TYPES + enemy_types(round) - 1).to_u32()
-        let seen = false
-        for u in units {
-            assert u.kind.to_u64() >= PLAYER_TYPES && u.kind <= newest
-            if u.kind == newest { seen = true }
-        }
-        assert seen
+        for u in units { assert u.kind.to_u64() >= PLAYER_TYPES && u.kind <= newest }
+        // The round a type joins, it leads the wave.
+        if r > 1 && enemy_types(round) > enemy_types(round - 1) { assert wave_lead(11, round) == newest.to_u64() }
     }
 }
 
@@ -371,4 +367,81 @@ test "saves keep named species and still read the first version" {
     assert first.round == 7
     assert first.species.len() == 4
     assert first.strains[15].pop[19].speed == 1.5
+}
+
+test "each wave has a lead that changes every round and a group of every helper" {
+    for seed in 1..20 {
+        for r in 1..30 {
+            let round = r.to_u32()
+            assert wave_lead(seed, round) != wave_lead(seed, round + 1)
+            let kinds: Vec<u64> = []
+            for q in wave_groups(seed, round) {
+                assert q.count > 0
+                if !kinds.contains(q.kind) { kinds.push(q.kind) }
+            }
+            assert kinds[0] == wave_lead(seed, round)
+            assert kinds.len() >= 2 && kinds.len() <= 4
+        }
+    }
+}
+
+test "enemies start on their own half, bunched by type" {
+    for r in 1..40 {
+        let units: Vec<Unit> = []
+        add_wave(mut units, 5, r.to_u32())
+        for u in units {
+            assert u.z < 0.0 && u.z >= -DEPTH && u.x.abs() <= HALF_WIDTH
+            assert u.squad > 0
+            for o in units { assert o.squad != u.squad || o.kind == u.kind }
+        }
+    }
+}
+
+test "every enemy type has a unit that beats it, and no unit beats most of them" {
+    for foe in PLAYER_TYPES..ALL_TYPES {
+        let beaten = false
+        for kind in 0..PLAYER_TYPES { if edge(kind, foe) > 1.0 { beaten = true } }
+        assert beaten
+    }
+    for kind in 0..PLAYER_TYPES {
+        let strong: u32 = 0
+        for foe in PLAYER_TYPES..ALL_TYPES { if edge(kind, foe) > 1.0 { strong += 1 } }
+        assert strong == 2
+    }
+}
+
+test "overlapping squads mix, and one can be moved or removed" {
+    let g = Game.new(2)
+    let a = g.place(0, 3, 0.0, 14.0)?
+    let b = g.place(3, 3, 3.0, 14.0)?
+    assert g.alive(0) == 40
+    // Some of each squad stand past the other's centre.
+    let mixed: u32 = 0
+    for u in g.units {
+        if u.squad == a && u.team == 0 && u.x > 1.5 { mixed += 1 }
+        if u.squad == b && u.team == 0 && u.x < 1.5 { mixed += 1 }
+    }
+    assert mixed > 6
+    assert !g.shift(b, 1.0, 14.0)
+    assert !g.shift(b, 0.0, -10.0)
+    assert g.shift(b, 15.0, 20.0)
+    for u in g.units {
+        if u.team == 0 && u.squad == b { assert u.x > 8.0 && u.z > 13.0 }
+    }
+    assert g.remove(a)
+    assert g.alive(0) == 20
+}
+
+test "a squad's shape depends on where it stands, and repeats there" {
+    let one = Game.new(2)
+    let two = Game.new(2)
+    one.place(0, 3, 0.0, 14.0)?
+    let id = two.place(1, 3, 9.0, 14.0)?
+    two.place(0, 3, 0.0, 14.0)?
+    two.remove(id)
+    let n = one.units.len() - 1
+    assert one.units[n].x == two.units[n].x && one.units[n].z == two.units[n].z
+    let other = Game.new(2)
+    other.place(0, 3, 5.0, 14.0)?
+    assert (other.units[n].x - 5.0 - one.units[n].x).abs() > 0.001
 }

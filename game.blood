@@ -7,7 +7,7 @@ pub const DEPTH: f32 = 36.0
 pub const NO_MANS_LAND: f32 = 4.0
 
 /// Money for every round. It never carries over.
-pub const BUDGET: u32 = 1000
+pub const BUDGET: u32 = 650
 
 /// Most enemies in one wave, so late rounds get tougher units rather than a slower page.
 pub const MAX_ENEMIES: u64 = 400
@@ -31,7 +31,7 @@ pub struct Unit {
     /// 0 is the player, 1 is the enemy.
     pub team: u32
     pub kind: u32
-    /// Squad id for the player's units, 0 for enemies.
+    /// Squad id for the player's units, group number for enemies.
     pub squad: u32
     /// Index of the unit it is fighting; its own index when it has none.
     pub target: u32
@@ -161,94 +161,177 @@ pub fn new_unit(x: f32, z: f32, team: u32, kind: u32, squad: u32, stats: Stats) 
     Unit { x: x, z: z, hp: stats.hp, wait: 0.0, team: team, kind: kind, squad: squad, target: 0, stats: stats, genes: PLAIN, dealt: 0.0, soaked: 0.0, walked: 0.0, walk_time: 0.0, fight_time: 0.0, lived: 0.0 }
 }
 
-/// Enemies in a round. Odd rounds bring more of them; even rounds make each one hit harder.
-pub fn wave_count(round: u32) -> u64 {
-    let n = uncapped_count(round)
-    if n > MAX_ENEMIES { MAX_ENEMIES } else { n }
+/// Size of a round's wave, counted in Raiders. Odd rounds bring more; even rounds make each enemy
+/// stronger. A wave of Hounds or Ogres has more or fewer bodies than this for the same threat.
+pub fn wave_size(round: u32) -> u64 {
+    std.num.min(uncapped_size(round), MAX_ENEMIES)
 }
 
-fn uncapped_count(round: u32) -> u64 { 40 + ((round + 1) / 2).to_u64() * 10 }
+fn uncapped_size(round: u32) -> u64 { FIRST_WAVE + ((round - 1) / 2).to_u64() * 5 }
+
+pub const FIRST_WAVE: u64 = 80
 
 /// Enemies that no longer fit in the wave turn into extra damage, so late odd rounds still harden.
 pub fn wave_damage(round: u32) -> f32 {
-    let extra = (uncapped_count(round) - wave_count(round)).to_f32() * 0.01
-    std.f32.pow(1.18, (round / 2).to_f32()) + extra
+    let extra = (uncapped_size(round) - wave_size(round)).to_f32() * 0.01
+    std.f32.pow(1.11, (round / 2).to_f32()) + extra
 }
 
-pub fn wave_hp(round: u32) -> f32 { std.f32.pow(1.18, (round / 2).to_f32()) }
+pub fn wave_hp(round: u32) -> f32 { std.f32.pow(1.11, (round / 2).to_f32()) }
 
-/// Enemy types in play at the start, and rounds between new arrivals. All 8 are in by round 19.
-pub const FIRST_ENEMY_TYPES: u64 = 2
+/// Enemy types in play at the start, and rounds between new arrivals. All 8 are in by round 16.
+pub const FIRST_ENEMY_TYPES: u64 = 3
 pub const NEW_ENEMY_EVERY: u32 = 3
 
 pub fn enemy_types(round: u32) -> u64 {
     std.num.min(FIRST_ENEMY_TYPES + ((round - 1) / NEW_ENEMY_EVERY).to_u64(), ALL_TYPES - PLAYER_TYPES)
 }
 
-/// How common each enemy type is once it has joined.
-fn enemy_weight(kind: u64) -> u64 {
-    match kind {
-        4 => 40,
-        5 => 18,
-        6 => 18,
-        7 => 6,
-        8 => 10,
-        9 => 12,
-        10 => 9,
-        _ => 1,
-    }
+/// Enemies of one type that start bunched together.
+@derive(Copy)
+pub struct Group {
+    pub kind: u64
+    pub count: u64
 }
 
-fn pick_enemy(mut rng: std.rand.Rng, types: u64) -> u64 {
-    let total: u64 = 0
-    for i in 0..types { total += enemy_weight(PLAYER_TYPES + i) }
-    let roll = rng.below(std.num.max(total, 1))
-    for i in 0..types {
-        let w = enemy_weight(PLAYER_TYPES + i)
-        if roll < w { return PLAYER_TYPES + i }
-        roll -= w
+/// The type that makes up most of a round's wave. It is never the same two rounds running, and a
+/// type that has just joined always leads its first wave.
+pub fn wave_lead(seed: u64, round: u32) -> u64 {
+    let rng = std.rand.seeded(seed + 31)
+    let lead = ALL_TYPES
+    for i in 0..round.to_u64() {
+        let r = i.to_u32() + 1
+        let types = enemy_types(r)
+        let pick = PLAYER_TYPES + rng.below(std.num.max(types, 1))
+        if pick == lead { pick = PLAYER_TYPES + (pick - PLAYER_TYPES + 1) % types }
+        if r > 1 && types > enemy_types(r - 1) { pick = PLAYER_TYPES + types - 1 }
+        lead = pick
     }
-    PLAYER_TYPES
+    lead
 }
 
-/// Adds the enemies for `round`. The newest type always shows up at least twice. The same seed and round always give the same wave, so a lost
-/// round can be tried again against the same army.
-pub fn add_wave(mut units: Vec<Unit>, seed: u64, round: u32) {
+/// Which groups make up a round's wave: one leading type, sometimes split in two, and one to three
+/// others in support.
+pub fn wave_groups(seed: u64, round: u32) -> Vec<Group> {
     let rng = std.rand.seeded(seed + round.to_u64() * 7919)
-    let n = wave_count(round)
-    let columns: u64 = 20
     let types = enemy_types(round)
-    for i in 0..n {
-        let kind = if i == 7 || i == 12 { PLAYER_TYPES + types - 1 } else { pick_enemy(mut rng, types) }
-        let s = base_stats(kind)
-        s.hp = s.hp * wave_hp(round)
-        s.damage = s.damage * wave_damage(round)
-        let col = (i % columns).to_f32()
-        let row = (i / columns).to_f32()
-        let x = (col - 9.5) * 2.6 + rng.range_f32(-0.4, 0.4)
-        let z = -(NO_MANS_LAND + 4.0 + row * 1.4) + rng.range_f32(-0.3, 0.3)
-        units.push(new_unit(x, z, 1, kind.to_u32(), 0, s))
+    let lead = wave_lead(seed, round)
+    let threat = wave_size(round).to_f32() * power(base_stats(PLAYER_TYPES))
+    let kinds: Vec<u64> = [lead]
+    let helpers = if round < 4 { 1 } else if round < 10 { 2 } else { 3 }
+    while kinds.len() < helpers + 1 {
+        let k = PLAYER_TYPES + rng.below(std.num.max(types, 1))
+        if !kinds.contains(k) { kinds.push(k) }
+    }
+    let lead_share = rng.range_f32(0.5, 0.65)
+    let groups: Vec<Group> = []
+    for i in 0..kinds.len() {
+        let part = if i == 0 { lead_share } else { (1.0 - lead_share) / helpers.to_f32() }
+        let count = std.num.max((threat * part / power(base_stats(kinds[i])) + 0.5).to_u64(), 1)
+        if i == 0 && count >= 12 && rng.below(3) == 0 {
+            groups.push(Group { kind: lead, count: count / 2 })
+            groups.push(Group { kind: lead, count: count - count / 2 })
+        } else {
+            groups.push(Group { kind: kinds[i], count: count })
+        }
+    }
+    groups
+}
+
+/// Whether a type hangs back and shoots.
+pub fn is_shooter(kind: u64) -> bool { base_stats(kind).range > 3.0 }
+
+/// Adds the enemies for `round`, each group bunched in its own part of the field, shooters behind.
+/// The same seed and round always give the same wave, so a lost round can be tried again against
+/// the same army.
+pub fn add_wave(mut units: Vec<Unit>, seed: u64, round: u32) {
+    let groups = wave_groups(seed, round)
+    let rng = std.rand.seeded(seed + round.to_u64() * 104729)
+    for back in [false, true] {
+        let row: Vec<u64> = [i for i in 0..groups.len() if is_shooter(groups[i].kind) == back]
+        // Deal the groups of a row out from left to right in a random order.
+        for i in 0..row.len() {
+            let j = i + rng.below(std.num.max(row.len() - i, 1))
+            let swap = row[i]
+            row[i] = row[j]
+            row[j] = swap
+        }
+        let width = HALF_WIDTH * 2.0 / std.num.max(row.len(), 1).to_f32()
+        for i in 0..row.len() {
+            let q = groups[row[i]]
+            let s = base_stats(q.kind)
+            s.hp = s.hp * wave_hp(round)
+            s.damage = s.damage * wave_damage(round)
+            let radius = s.size * 1.35 * q.count.to_f32().sqrt() + 0.4
+            let room = std.f32.max(width * 0.5 - radius, 0.0)
+            let x = -HALF_WIDTH + (i.to_f32() + 0.5) * width + rng.range_f32(-0.8, 0.8) * room
+            let front = if back { 21.0 } else { NO_MANS_LAND + 3.0 }
+            let z = -(front + radius + rng.range_f32(0.0, 5.0))
+            let from = units.len()
+            for _ in 0..q.count {
+                let (ux, uz) = loose_spot(mut rng, units, from, x, z, radius, radius)
+                units.push(new_unit(ux, clamp_f32(uz, -DEPTH + 1.0, -NO_MANS_LAND), 1, q.kind.to_u32(), row[i].to_u32() + 1, s))
+            }
+        }
     }
 }
 
-pub const SQUAD_HALF_WIDTH: f32 = 3.6
-pub const SQUAD_HALF_DEPTH: f32 = 2.8
+/// A random spot in an oval, away from the units already there (those from index `from` on). It
+/// tries a few and takes the roomiest, which looks natural and still fills the oval evenly.
+fn loose_spot(mut rng: std.rand.Rng, units: [Unit], from: u64, x: f32, z: f32, wide: f32, deep: f32) -> (f32, f32) {
+    let best = (x, z)
+    let room: f32 = -1.0
+    for _ in 0..8 {
+        let a = rng.range_f32(-1.0, 1.0)
+        let b = rng.range_f32(-1.0, 1.0)
+        if a * a + b * b > 1.0 { continue }
+        let px = clamp_f32(x + a * wide, -HALF_WIDTH + 0.5, HALF_WIDTH - 0.5)
+        let pz = z + b * deep
+        let near: f32 = 1000000.0
+        for i in from..units.len() {
+            let dx = units[i].x - px
+            let dz = units[i].z - pz
+            near = std.f32.min(near, dx * dx + dz * dz)
+        }
+        if near > room {
+            room = near
+            best = (px, pz)
+        }
+    }
+    best
+}
+
+/// How far a squad spreads from its centre, and how close two centres may be. Squads may overlap,
+/// and then their units mix, but every centre stays clear so each squad can still be picked.
+pub const SQUAD_RADIUS: f32 = 4.0
+pub const SQUAD_GAP: f32 = 2.6
 
 /// What a squad of this species and goal costs now, from the average genes of its strain.
 pub fn Game.price(g: Game, species: u64, goal: u64) -> u32 {
     strain_price(g.species[species].body, mean_genes(g.strains[strain_index(species, goal)].pop))
 }
 
+// A NaN position is refused too, because every comparison with it is false.
+fn on_field(x: f32, z: f32) -> bool {
+    x.abs() <= HALF_WIDTH - SQUAD_RADIUS && z >= NO_MANS_LAND + SQUAD_RADIUS && z <= DEPTH - SQUAD_RADIUS
+}
+
+/// Whether another squad than `id` has its centre too near this spot.
+fn Game.crowded(g: Game, id: u32, x: f32, z: f32) -> bool {
+    for s in g.squads {
+        let dx = s.x - x
+        let dz = s.z - z
+        if s.id != id && dx * dx + dz * dz < SQUAD_GAP * SQUAD_GAP { return true }
+    }
+    false
+}
+
 /// The price of placing a squad here, or why it is not allowed.
 pub fn Game.quote(g: Game, species: u64, goal: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
     if g.phase != .Placing { fail .NotPlacing }
     if species >= g.species.len() || goal >= GOALS { fail .UnknownType }
-    let inside = x.abs() <= HALF_WIDTH - SQUAD_HALF_WIDTH && z >= NO_MANS_LAND + SQUAD_HALF_DEPTH && z <= DEPTH - SQUAD_HALF_DEPTH
-    // Written as "not inside" so a NaN position is refused too.
-    if !inside { fail .OffField }
-    for s in g.squads {
-        if (s.x - x).abs() < SQUAD_HALF_WIDTH * 2.0 && (s.z - z).abs() < SQUAD_HALF_DEPTH * 2.0 { fail .TooClose }
-    }
+    if !on_field(x, z) { fail .OffField }
+    if g.crowded(0, x, z) { fail .TooClose }
     let price = g.price(species, goal)
     if price > g.money { fail .TooExpensive }
     price
@@ -263,14 +346,54 @@ pub fn Game.place(mut g: Game, species: u64, goal: u64, x: f32, z: f32) -> u32 f
     g.next_squad += 1
     g.squads.push(Squad { id: id, species: species.to_u32(), goal: goal.to_u32(), x: x, z: z, price: price })
     for i in 0..SQUAD_SIZE {
-        let ux = x + ((i % 5).to_f32() - 2.0) * 1.6
-        let uz = z + ((i / 5).to_f32() - 1.5) * 1.6
         let genes = g.strains[strain_index(species, goal)].pop[i]
-        let u = new_unit(ux, uz, 0, body.to_u32(), id, express(body, genes))
+        let u = new_unit(x, z, 0, body.to_u32(), id, express(body, genes))
         u.genes = genes
         g.units.push(u)
     }
+    g.arrange()
     id
+}
+
+pub fn Game.can_shift(g: Game, id: u32, x: f32, z: f32) -> bool {
+    g.phase == .Placing && on_field(x, z) && !g.crowded(id, x, z)
+}
+
+/// Moves a squad that is already placed.
+pub fn Game.shift(mut g: Game, id: u32, x: f32, z: f32) -> bool {
+    if !g.can_shift(id, x, z) { return false }
+    for i in 0..g.squads.len() {
+        if g.squads[i].id != id { continue }
+        g.squads[i].x = x
+        g.squads[i].z = z
+        g.arrange()
+        return true
+    }
+    false
+}
+
+/// Scatters every squad around its centre. Each spot gets its own loose shape, and overlapping
+/// squads fill the gaps between each other. It depends only on the squads and where they stand, so
+/// a hidden battle that places the same squads gets the same army.
+fn Game.arrange(mut g: Game) {
+    let placed: Vec<Unit> = [u for u in g.units if u.team == 1]
+    let from = placed.len()
+    for q in g.squads {
+        let spot = ((q.x + 100.0) * 64.0).to_u64() * 1000003 + ((q.z + 100.0) * 64.0).to_u64()
+        let rng = std.rand.seeded(std.rand.splitmix_mix(g.seed + spot) + g.round.to_u64())
+        let stretch = rng.range_f32(0.85, 1.18)
+        for old in g.units {
+            if old.team == 1 || old.squad != q.id { continue }
+            let u = old
+            // Big bodies need more ground.
+            let radius = (SQUAD_RADIUS - 0.4) * clamp_f32(u.stats.size / 0.65, 1.0, 1.7)
+            let (x, z) = loose_spot(mut rng, placed, from, q.x, q.z, radius * stretch, radius / stretch)
+            u.x = x
+            u.z = clamp_f32(z, NO_MANS_LAND * 0.5, DEPTH - 0.5)
+            placed.push(u)
+        }
+    }
+    g.units = placed
 }
 
 /// Takes a squad off the field before the round and gives the money back.
@@ -293,6 +416,7 @@ pub fn Game.remove(mut g: Game, id: u32) -> bool {
         if u.team == 1 || u.squad != id { units.push(u) }
     }
     g.units = units
+    g.arrange()
     true
 }
 
@@ -334,9 +458,13 @@ pub fn Game.step(mut g: Game, dt: f32) {
             let dx = o.x - u.x
             let dz = o.z - u.z
             let d2 = dx * dx + dz * dz
-            if o.team != u.team && d2 < best {
-                best = d2
-                foe = j
+            if o.team != u.team {
+                // A foe it is strong against draws it from a bit further away.
+                let pull = if edge(u.kind.to_u64(), o.kind.to_u64()) > 1.0 { d2 * 0.6 } else { d2 }
+                if pull < best {
+                    best = pull
+                    foe = j
+                }
             }
             // Bodies that overlap push each other apart.
             let gap = o.stats.size + u.stats.size
@@ -351,7 +479,9 @@ pub fn Game.step(mut g: Game, dt: f32) {
         if foe < n {
             let o = before[foe]
             u.target = foe.to_u32()
-            let d = best.sqrt()
+            let away_x = o.x - u.x
+            let away_z = o.z - u.z
+            let d = (away_x * away_x + away_z * away_z).sqrt()
             let reach = u.stats.range + u.stats.size + o.stats.size
             if d > reach {
                 let k = u.stats.speed * dt / d
@@ -362,8 +492,9 @@ pub fn Game.step(mut g: Game, dt: f32) {
             } else {
                 u.fight_time += dt
                 if u.wait <= 0.0 {
-                    hurt[foe] = hurt[foe] + u.stats.damage
-                    dealt[i] = u.stats.damage
+                    let hit = u.stats.damage * edge(u.kind.to_u64(), o.kind.to_u64())
+                    hurt[foe] = hurt[foe] + hit
+                    dealt[i] = hit
                     u.wait = 1.0 / u.stats.rate
                 }
             }

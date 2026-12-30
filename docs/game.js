@@ -52,7 +52,7 @@ const TRAITS = [
 ];
 const REASONS = {
   [-3]: 'Place squads on your half of the field.',
-  [-4]: 'Too close to another squad.',
+  [-4]: 'Squads can overlap, but not right on top of each other. Move a little to the side.',
   [-5]: 'Not enough coins for that squad.',
 };
 
@@ -123,6 +123,10 @@ KINDS.forEach((k, i) => {
   k.base = [...floats(5)];
   k.ranged = k.base[3] > 3;
 });
+// Which enemies each player type is strong or weak against, straight from the Blood rules.
+const edge = KINDS.map((_, kind) => KINDS.map((_, foe) => (kind < PLAYER_TYPES && foe >= PLAYER_TYPES ? blood.bh_edge(kind, foe) : 1)));
+const list = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
+const foes = (kind, test) => KINDS.map((k, foe) => (foe < PLAYER_TYPES + info.enemyTypes && test(edge[kind][foe]) ? `${k.name}s` : '')).filter(Boolean);
 
 // ---- Hidden battles ----
 // While one battle plays, background workers fight the same placement many more times with
@@ -382,7 +386,7 @@ function drawPortrait(kind, color, g, canvas2d) {
   renderer.setViewport(0, 0, innerWidth, innerHeight);
 }
 
-const ghost = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 5.6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5, depthWrite: false }));
+const ghost = new THREE.Mesh(new THREE.CircleGeometry(4, 40), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5, depthWrite: false }));
 ghost.rotation.x = -Math.PI / 2;
 ghost.visible = false;
 scene.add(ghost);
@@ -427,7 +431,7 @@ function drawUnits(dt) {
     mesh.geometry.attributes.aGenes.setXYZW(k, genes[g], genes[g + 1], genes[g + 2], genes[g + 3]);
     mesh.geometry.attributes.aAgility.setX(k, genes[g + 4]);
     // Wounded units darken.
-    mesh.setColorAt(k, tint.set(team ? KINDS[kind].color : squadColors.get(units[o + 5])).multiplyScalar(0.35 + 0.65 * health));
+    mesh.setColorAt(k, tint.set(team ? KINDS[kind].color : squadColors.get(units[o + 5])).multiplyScalar((0.35 + 0.65 * health) * (lit && units[o + 5] !== lit && !team ? 0.35 : 1)));
   }
   meshes.forEach((m, k) => {
     m.count = counts[k];
@@ -453,25 +457,78 @@ function drawUnits(dt) {
   shots.instanceColor.needsUpdate = true;
 }
 
-// Before the round, each squad's goal floats above its far edge.
-let labels = [];
+// Before the round, a label floats over every squad and every enemy group. A squad's label is on a
+// pole standing at its centre, and is also the handle for picking it up.
+let labels = [], lit = 0;
 function readLabels() {
-  labels = info.phase === PLACING ? readSquads().map(s => {
-    const el = document.createElement('span');
-    el.textContent = GOALS[s.goal];
-    return { el, x: s.x, z: s.z - 2.8, y: 0 };
-  }) : [];
-  // Stand clear of the tallest unit in the squad's far row.
-  for (let o = 0; o < units.length; o += FIELDS) {
-    for (const l of labels) if (!units[o + 3] && Math.abs(units[o] - l.x) < 3.6 && Math.abs(units[o + 1] - l.z) < 1) l.y = Math.max(l.y, units[o + 8] * (3.6 + 1.2 * Math.max(0, Math.sqrt(genes[o / FIELDS * 5 + 4]) - 1)));
+  labels = [];
+  if (info.phase === PLACING) {
+    const groups = new Map();
+    for (let o = 0; o < units.length; o += FIELDS) {
+      const team = units[o + 3], key = `${team} ${units[o + 5]}`;
+      if (!groups.has(key)) groups.set(key, { team, kind: units[o + 4], n: 0, x: 0, far: Infinity, y: 0 });
+      const g = groups.get(key);
+      g.n++;
+      g.x += units[o];
+      g.far = Math.min(g.far, units[o + 1]);
+      // Clear of the tallest unit, whose legs grow with Agility.
+      g.y = Math.max(g.y, units[o + 8] * (3.6 + 1.2 * Math.max(0, Math.sqrt(genes[o / FIELDS * 5 + 4]) - 1)));
+    }
+    for (const g of groups.values()) {
+      if (!g.team) continue;
+      const el = document.createElement('span'), beaten = KINDS.slice(0, PLAYER_TYPES).filter((_, k) => edge[k][g.kind] > 1).map(k => `${k.name}s`);
+      el.innerHTML = `${g.n} ${KINDS[g.kind].name}${g.n > 1 ? 's' : ''}<small>weak to ${list(beaten)}</small>`;
+      labels.push({ el, kind: g.kind, x: g.x / g.n, z: g.far, y: g.y });
+    }
+    for (const s of readSquads()) {
+      const el = document.createElement('button');
+      el.innerHTML = `<i style="background:${hex(roster[s.species].color)}"></i>${GOALS[s.goal]}<u></u>`;
+      el.setAttribute('aria-label', `${roster[s.species].name}, ${GOALS[s.goal].toLowerCase()}. Take back for ${s.price} coins.`);
+      el.addEventListener('pointerenter', () => {
+        if (drag) return;
+        lit = s.id;
+        ghost.visible = false;
+        say(`${roster[s.species].name}, goal: ${GOALS[s.goal].toLowerCase()}. Drag to move them, or click to take them back for ${s.price} coins.`);
+      });
+      el.addEventListener('pointerleave', () => { if (!drag) lit = 0; });
+      el.addEventListener('pointerdown', e => {
+        if (!e.isPrimary || e.button !== 0) return;
+        // Touch would otherwise keep sending every move to this label.
+        if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+        const p = fieldPoint(e);
+        drag = { squad: s, sx: e.clientX, sy: e.clientY, dx: p ? s.x - p.x : 0, dz: p ? s.z - p.z : 0, moving: false };
+        lit = s.id;
+      });
+      // The keyboard has no pointer events; its click has no detail.
+      el.addEventListener('click', e => { if (e.detail === 0) takeBack(s); });
+      labels.push({ el, x: s.x, z: s.z, y: groups.get(`0 ${s.id}`).y });
+    }
   }
   $('labels').replaceChildren(...labels.map(l => l.el));
+  for (const l of labels) { l.w = l.el.offsetWidth; l.h = l.el.offsetHeight; l.pole = l.el.querySelector('u'); }
+  if (strains.length) refreshTraits();
 }
+const toScreen = (x, y, z) => {
+  a.set(x, y, z).project(camera);
+  return { x: (a.x + 1) / 2 * innerWidth, y: (1 - a.y) / 2 * innerHeight, behind: a.z > 1 };
+};
 function drawLabels() {
-  for (const l of labels) {
-    a.set(l.x, l.y, l.z).project(camera);
-    l.el.hidden = a.z > 1;
-    l.el.style.transform = `translate(${(a.x + 1) / 2 * innerWidth}px, ${(1 - a.y) / 2 * innerHeight}px) translate(-50%, -100%)`;
+  const taken = [];
+  const spots = labels.map(l => ({ l, ...toScreen(l.x, l.y, l.z) })).sort((p, q) => q.y - p.y);
+  for (const s of spots) {
+    const { l } = s;
+    l.el.hidden = s.behind;
+    if (s.behind) continue;
+    // Labels that would cover each other stack upwards.
+    for (let moved = true; moved;) {
+      moved = false;
+      for (const t of taken) {
+        if (Math.abs(t.x - s.x) < (t.w + l.w) / 2 + 3 && s.y > t.y - t.h - 3 && s.y - l.h < t.y + 3) { s.y = t.y - t.h - 4; moved = true; }
+      }
+    }
+    taken.push({ x: s.x, y: s.y, w: l.w, h: l.h });
+    l.el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -100%)`;
+    if (l.pole) l.pole.style.height = `${Math.max(0, toScreen(l.x, 0, l.z).y - s.y)}px`;
   }
 }
 
@@ -538,6 +595,9 @@ function refreshTraits() {
   const s = strains[picked], top = Math.max(...s.genes), start = along(1);
   const favoured = s.genes.map(x => x > 1.1 && x > top * 0.8);
   const names = TRAITS.filter((_, i) => favoured[i]).map(t => t[0]);
+  const kind = roster[picked].body, good = foes(kind, x => x > 1), bad = foes(kind, x => x < 1);
+  $('matchup').innerHTML = `<b>${esc(roster[picked].name)}</b> ${good.length ? `<span class="up">hit ${list(good)} twice as hard</span>` : ''}${good.length && bad.length ? ', but ' : ''}${bad.length ? `<span class="dn">${list(bad)} half as hard</span>` : ''}.`;
+  for (const l of labels) if (l.kind !== undefined) l.el.className = edge[kind][l.kind] > 1 ? 'good' : edge[kind][l.kind] < 1 ? 'bad' : '';
   $('lineage').textContent = `${roster[picked].name}, ${GOALS[goal].toLowerCase()}, generation ${s.generation}. ${names.length ? `Favouring ${names.join(' and ')}.` : 'No clear favourite trait yet.'}`;
   [...$('genes').children].forEach((el, i) => {
     const at = along(s.genes[i]);
@@ -549,13 +609,13 @@ function refreshTraits() {
   });
 }
 const say = text => { $('message').textContent = text; };
-const HINT = 'Pick a goal and a unit, then click your half to place a squad of 20. Click a squad to take it back.';
+const HINT = 'Look at what the enemy brought, then place squads that beat it. Drag a squad by its label to move it, or click the label to take it back.';
 // A new enemy type joins when the count rises from the round before; the newest is the last in.
 let knownTypes = 0;
 function greet() {
   const joined = knownTypes && info.enemyTypes > knownTypes;
   knownTypes = info.enemyTypes;
-  say(joined ? `New enemy: ${KINDS[PLAYER_TYPES + info.enemyTypes - 1].name}s have joined the horde.` : HINT);
+  say(joined ? `New enemy: ${KINDS[PLAYER_TYPES + info.enemyTypes - 1].name}s lead this wave.` : HINT);
 }
 
 function refresh() {
@@ -657,7 +717,7 @@ async function finish() {
   blood.bh_evolve(game);
   $('verdict').textContent = won ? 'Victory' : info.phase === LOST ? 'Defeat' : 'Nobody left';
   $('summary').textContent = won ? `${info.ours} of your units survived round ${info.round}.`
-    : info.phase === LOST ? `${info.theirs} enemies survived. The same wave is waiting for you.`
+    : info.phase === LOST ? `${info.theirs} enemies survived. The same wave is waiting for you, so try a different mix.`
     : 'Both sides fell at once. The same wave is waiting for you.';
   $('next').textContent = won ? `Go to round ${info.round + 1}` : 'Try again';
   save();
@@ -711,12 +771,54 @@ function fieldPoint(e) {
   ray.setFromCamera({ x: (e.clientX - r.left) / r.width * 2 - 1, y: 1 - (e.clientY - r.top) / r.height * 2 }, camera);
   return ray.ray.intersectPlane(ground, hit) ? { x: hit.x, z: hit.z } : null;
 }
-const squadAt = p => readSquads().find(s => Math.abs(s.x - p.x) < 3.6 && Math.abs(s.z - p.z) < 2.8);
+// Overlapping squads never share a centre, so the ground near one always means that squad.
+const squadAt = p => readSquads().find(s => Math.hypot(s.x - p.x, s.z - p.z) < 1.3);
+function takeBack(s) {
+  if (!blood.bh_remove(game, s.id)) return;
+  lit = 0;
+  say(`${roster[s.species].name} taken back for ${s.price} coins.`);
+  readArmies();
+  refresh();
+  showGhost();
+}
+// A squad's label is its handle: click to take the squad back, drag to move it.
+let drag = null;
+addEventListener('pointermove', e => {
+  if (!drag || (!drag.moving && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6)) return;
+  drag.moving = true;
+  const p = fieldPoint(e);
+  if (!p) return;
+  const at = { x: p.x + drag.dx, z: p.z + drag.dz };
+  drag.at = at;
+  drag.ok = !!blood.bh_can_move(game, drag.squad.id, at.x, at.z);
+  ghost.visible = true;
+  ghost.position.set(at.x, 0.06, at.z);
+  ghost.material.color.set(drag.ok ? 0xf5b83d : 0xc0202f);
+});
+const drop = e => {
+  if (!drag) return;
+  const { squad, moving, at, ok } = drag;
+  drag = null;
+  lit = 0;
+  if (e.type === 'pointercancel') return showGhost();
+  if (!moving) return takeBack(squad);
+  if (ok && blood.bh_move(game, squad.id, at.x, at.z)) {
+    say(`${roster[squad.species].name} moved.`);
+    readArmies();
+    refresh();
+  } else say('That squad cannot stand there.');
+  pointer = null;
+  showGhost();
+};
+addEventListener('pointerup', drop);
+addEventListener('pointercancel', drop);
 function showGhost() {
+  if (drag) return;
   const over = info.phase === PLACING && pointer && Math.abs(pointer.x) < HALF_WIDTH && pointer.z > 0 && pointer.z < DEPTH;
   ghost.visible = !!over;
+  const s = over && squadAt(pointer), at = s || pointer;
+  lit = s ? s.id : 0;
   if (!over) return;
-  const s = squadAt(pointer), at = s ?? pointer;
   if (s) say(`${roster[s.species].name}, goal: ${GOALS[s.goal].toLowerCase()}. Click to take them back for ${s.price} coins.`);
   ghost.position.set(at.x, 0.06, at.z);
   ghost.material.color.set(s ? 0xf5b83d : blood.bh_quote(game, picked, goal, pointer.x, pointer.z) >= 0 ? 0x2f7fd0 : 0xc0202f);
@@ -731,14 +833,12 @@ canvas.addEventListener('pointerup', e => {
   const p = fieldPoint(e);
   if (!p) return;
   const s = squadAt(p);
-  if (s) {
-    blood.bh_remove(game, s.id);
-    say(`${roster[s.species].name} taken back for ${s.price} coins.`);
-  } else {
-    const id = blood.bh_place(game, picked, goal, p.x, p.z);
-    if (id < 0) return say(REASONS[id] ?? 'That squad cannot go there.');
-    say(`${roster[picked].name} placed. Goal: ${GOALS[goal].toLowerCase()}.`);
-  }
+  if (s) return takeBack(s);
+  const id = blood.bh_place(game, picked, goal, p.x, p.z);
+  if (id < 0) return say(REASONS[id] ?? 'That squad cannot go there.');
+  say(`${roster[picked].name} placed. Goal: ${GOALS[goal].toLowerCase()}.`);
+  // Leave the new squad and this message alone until the pointer moves.
+  pointer = null;
   readArmies();
   refresh();
   showGhost();

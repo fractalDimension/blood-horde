@@ -50,6 +50,22 @@ fn place_code(mut g: Game, species: u32, goal: u32, x: f32, z: f32) -> i32 {
     }
 }
 
+/// Moves a placed squad. Refused off the field or on top of another squad's centre.
+@export("bh_move")
+pub fn web_move(h: u64, id: u32, x: f32, z: f32) -> bool {
+    std.hot.try_with_box_mut<Game, bool>(h, { mut g => g.shift(id, x, z) }) ?? false
+}
+
+/// Whether `bh_move` would work here.
+@export("bh_can_move")
+pub fn web_can_move(h: u64, id: u32, x: f32, z: f32) -> bool {
+    std.hot.try_with_box<Game, bool>(h, { g => g.can_shift(id, x, z) }) ?? false
+}
+
+/// How hard one type hits another: above 1 is strong, below 1 is weak.
+@export("bh_edge")
+pub fn web_edge(kind: u32, foe: u32) -> f32 { edge(kind.to_u64(), foe.to_u64()) }
+
 @export("bh_remove")
 pub fn web_remove(h: u64, id: u32) -> bool {
     std.hot.try_with_box_mut<Game, bool>(h, { mut g => g.remove(id) }) ?? false

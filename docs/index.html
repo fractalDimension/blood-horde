@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blood Horde</title>
-<meta name="claude:search" content="A 3D auto-battler strategy game in the browser. Spend a fixed budget placing squads of grunts, runners, brutes and archers on a sandy battlefield, give each a goal, and watch them fight waves of red enemies. While you watch one battle, up to 100 more are simulated in the background with the same placement. The best units breed, so squads evolve into new species you can name and color, while the horde gains new types. Low-poly armies under a crimson sky.">
+<meta name="claude:search" content="A 3D auto-battler strategy game in the browser. Spend a fixed budget on squads of grunts, runners, brutes and archers that counter the mix of enemies in each wave, overlap them so they fight side by side, give each a goal, and watch the battle. While you watch one battle, up to 100 more are simulated in the background with the same placement. The best units breed, so squads evolve into new species you can name and color, while the horde gains new types. Low-poly armies under a crimson sky.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Grenze+Gotisch:wght@700&family=Grenze:wght@500;700&display=swap">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
@@ -24,6 +24,8 @@
   <details id="about">
     <summary>How it works</summary>
     <p>Spend your coins on squads, give each one a goal, then start the round. The last side standing wins, and every round the horde grows.</p>
+    <p>Every wave is a different mix, bunched by type. Each of your unit types hits two enemy types twice as hard and two half as hard, so choose squads for the wave in front of you and place them where they will meet the right enemies.</p>
+    <p>Squads can overlap, and then their units mix. Each squad has a label on a pole: drag it to move the squad, or click it to take the squad back.</p>
     <p>You watch one battle, but up to 100 more are simulated in the background with your exact placement. Each one tries slightly different versions of your units.</p>
     <p>The units that did best at their goal, across all of those battles, become the parents of your next squads. If you lose, the background battles stop, and the ones already finished still count.</p>
     <p>When a squad has changed enough, you can name it as a new species and give it a color. It gets its own card.</p>
@@ -55,7 +57,7 @@
   <div id="shop">
     <div id="goals" role="radiogroup" aria-label="Goal for the squad"></div>
     <div id="roster" role="radiogroup" aria-label="Unit types"></div>
-    <div id="traits"><p id="lineage"></p><div id="genes"></div></div>
+    <div id="traits"><p id="matchup"></p><p id="lineage"></p><div id="genes"></div></div>
   </div>
   <div id="actions">
     <button id="start" class="go" disabled>Start round</button>
