@@ -75,6 +75,23 @@ pub struct TrialRecord {
     pub record: Record
 }
 
+/// Both sides at one moment of a fight.
+@derive(Copy)
+pub struct Sample {
+    pub time: f32
+    pub ours: f32
+    pub theirs: f32
+    pub our_health: f32
+    pub their_health: f32
+}
+
+pub const SAMPLE_EVERY: f32 = 0.5
+
+pub struct Trial {
+    pub records: Vec<TrialRecord>
+    pub timeline: Vec<Sample>
+}
+
 /// Hidden battles per round, and their coarser time step.
 pub const TRIALS: u64 = 100
 pub const TRIAL_STEP: f32 = 1.0 / 30.0
@@ -93,6 +110,9 @@ pub struct Game {
     pub changes: Vec<Change>
     /// Records from this round's hidden battles, each with the strain it belongs to.
     pub trials: Vec<TrialRecord>
+    /// How the fight went: a sample every half second and one at the end.
+    pub timeline: Vec<Sample>
+    pub clock: f32
     /// Whether this round's breeding is done.
     pub bred: bool
     pub rng: std.rand.Rng
@@ -115,7 +135,7 @@ pub fn Game.new(seed: u64) -> Game {
     for kind in 0..PLAYER_TYPES {
         for goal in 0..GOALS { strains.push(new_strain(mut rng, kind, goal_of(goal))) }
     }
-    let g = Game { seed: seed, round: 1, money: BUDGET, phase: .Placing, next_squad: 1, squads: [], units: [], strains: strains, changes: [], trials: [], bred: false, rng: rng }
+    let g = Game { seed: seed, round: 1, money: BUDGET, phase: .Placing, next_squad: 1, squads: [], units: [], strains: strains, changes: [], trials: [], timeline: [], clock: 0.0, bred: false, rng: rng }
     g.begin_round()
     g
 }
@@ -128,6 +148,8 @@ pub fn Game.begin_round(mut g: Game) {
     g.units.clear()
     g.changes.clear()
     g.trials.clear()
+    g.timeline.clear()
+    g.clock = 0.0
     g.bred = false
     add_wave(mut g.units, g.seed, g.round)
 }
@@ -288,6 +310,8 @@ pub fn Game.alive(g: Game, team: u32) -> u32 {
 /// so neither side gains from being earlier in the list.
 pub fn Game.step(mut g: Game, dt: f32) {
     if g.phase != .Fighting { return }
+    if g.clock >= g.timeline.len().to_f32() * SAMPLE_EVERY { g.sample() }
+    g.clock += dt
     let n = g.units.len()
     let dealt: Vec<f32> = Vec.filled(n, 0.0)
     let hurt: Vec<f32> = Vec.filled(n, 0.0)
@@ -364,6 +388,22 @@ pub fn Game.step(mut g: Game, dt: f32) {
     } else if ours == 0 {
         g.phase = .Lost
     }
+    if g.phase != .Fighting { g.sample() }
+}
+
+fn Game.sample(mut g: Game) {
+    let s = Sample { time: g.clock, ours: 0.0, theirs: 0.0, our_health: 0.0, their_health: 0.0 }
+    for u in g.units {
+        if u.hp <= 0.0 { continue }
+        if u.team == 0 {
+            s.ours += 1.0
+            s.our_health += u.hp
+        } else {
+            s.theirs += 1.0
+            s.their_health += u.hp
+        }
+    }
+    g.timeline.push(s)
 }
 
 fn record_of(u: Unit) -> Record {
@@ -390,9 +430,9 @@ fn Game.records(g: Game) -> Vec<TrialRecord> {
     out
 }
 
-/// Fights one hidden battle and returns what each player unit did. The placement and enemies are
+/// Fights one hidden battle and returns what each player unit did and how the fight went. The placement and enemies are
 /// the same as in `g`; each unit is swapped for a new child of its strain. `n` picks the children.
-pub fn Game.trial(g: Game, n: u64) -> Vec<TrialRecord> {
+pub fn Game.trial(g: Game, n: u64) -> Trial {
     let t = g.clone()
     let rng = std.rand.seeded(std.rand.splitmix_mix(g.seed + g.round.to_u64() * 1000003) + n)
     for q in g.squads {
@@ -415,7 +455,7 @@ pub fn Game.trial(g: Game, n: u64) -> Vec<TrialRecord> {
         t.step(TRIAL_STEP)
         steps += 1
     }
-    t.records()
+    Trial { records: t.records(), timeline: t.timeline.clone() }
 }
 
 /// Breeds every strain that fought, win or lose, from the shown battle and the hidden ones that

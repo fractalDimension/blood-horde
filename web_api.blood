@@ -305,17 +305,21 @@ pub fn web_load(seed: u64, save: [f32]) -> u64 {
 /// Numbers per trial record: strain, five genes, then what the unit did.
 const RECORD_LEN: u64 = 13
 
-/// Fights hidden battle `n` and writes 13 numbers per player unit. Returns how many units. The
-/// page runs these in background workers and hands the numbers to `bh_add_trial`.
+/// Fights hidden battle `n`. Writes how many unit records and timeline samples follow, then 13
+/// numbers per record for `bh_add_trial`, then 5 per sample. Returns how many numbers in all.
 @export("bh_trial")
 pub fn web_trial(h: u64, n: u32, mut out: [f32]) -> u32 {
     let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
-    let records = g.trial(n.to_u64())
+    let trial = g.trial(n.to_u64())
     std.hot.try_box_put(h, move g)
-    let count = std.num.min(records.len(), out.len() / RECORD_LEN)
+    let count = trial.records.len()
+    let total = 2 + count * RECORD_LEN + trial.timeline.len() * SAMPLE_LEN
+    if out.len() < total { return 0 }
+    out[0] = count.to_f32()
+    out[1] = trial.timeline.len().to_f32()
     for i in 0..count {
-        let t = records[i]
-        let o = i * RECORD_LEN
+        let t = trial.records[i]
+        let o = 2 + i * RECORD_LEN
         out[o] = t.strain.to_f32()
         out[o + 1] = t.record.genes.hp
         out[o + 2] = t.record.genes.damage
@@ -330,7 +334,33 @@ pub fn web_trial(h: u64, n: u32, mut out: [f32]) -> u32 {
         out[o + 11] = t.record.lived
         out[o + 12] = if t.record.survived { 1.0 } else { 0.0 }
     }
-    count.to_u32()
+    write_timeline(trial.timeline, mut out, 2 + count * RECORD_LEN)
+    total.to_u32()
+}
+
+/// Numbers per timeline sample: seconds, our units, enemy units, our health, enemy health.
+const SAMPLE_LEN: u64 = 5
+
+fn write_timeline(samples: [Sample], mut out: [f32], at: u64) {
+    for i in 0..samples.len() {
+        let s = samples[i]
+        let o = at + i * SAMPLE_LEN
+        out[o] = s.time
+        out[o + 1] = s.ours
+        out[o + 2] = s.theirs
+        out[o + 3] = s.our_health
+        out[o + 4] = s.their_health
+    }
+}
+
+/// Writes the shown battle's timeline. Returns how many samples, or 0 if there is no room.
+@export("bh_timeline")
+pub fn web_timeline(h: u64, mut out: [f32]) -> u32 {
+    let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
+    let n = if out.len() / SAMPLE_LEN < g.timeline.len() { 0 } else { g.timeline.len() }
+    if n > 0 { write_timeline(g.timeline, mut out, 0) }
+    std.hot.try_box_put(h, move g)
+    n.to_u32()
 }
 
 /// Adds a finished hidden battle to this round's breeding. Refused once breeding is done.

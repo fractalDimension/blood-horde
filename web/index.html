@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blood Horde</title>
-<meta name="claude:search" content="A 3D auto-battler strategy game in the browser. Spend a fixed budget placing squads of grunts, runners, brutes and archers on a sandy battlefield, give each a goal, and watch them fight waves of red enemies. After every round the best units breed, so squads evolve while the horde gains new types. Low-poly armies under a crimson sky.">
+<meta name="claude:search" content="A 3D auto-battler strategy game in the browser. Spend a fixed budget placing squads of grunts, runners, brutes and archers on a sandy battlefield, give each a goal, and watch them fight waves of red enemies. While you watch one battle, up to 100 more are simulated in the background with the same placement. The best units breed, so squads evolve while the horde gains new types. Low-poly armies under a crimson sky.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Grenze+Gotisch:wght@700&family=Grenze:wght@500;700&display=swap">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
@@ -21,6 +21,12 @@
 <header>
   <h1>Blood Horde</h1>
   <p id="round">Round 1</p>
+  <details id="about">
+    <summary>How it works</summary>
+    <p>Spend your coins on squads, give each one a goal, then start the round. The last side standing wins, and every round the horde grows.</p>
+    <p>You watch one battle, but up to 100 more are simulated in the background with your exact placement. Each one tries slightly different versions of your units.</p>
+    <p>The units that did best at their goal, across all of those battles, become the parents of your next squads. If you lose, the background battles stop, and the ones already finished still count.</p>
+  </details>
   <p class="count"><span class="ours"><b id="ours">0</b> yours</span><span class="theirs"><b id="theirs">0</b> enemies</span></p>
 </header>
 
@@ -29,10 +35,17 @@
 <section id="result" hidden>
   <h2 id="verdict"></h2>
   <p id="summary"></p>
+  <h3>How the battle went</h3>
+  <div id="metrics" role="radiogroup" aria-label="What the graph shows"></div>
+  <div id="plot"><svg id="chart" role="img" tabindex="0"></svg><div id="tip" hidden></div></div>
+  <p id="keys"><span><i style="background:#3987e5"></i>Your units</span><span><i style="background:#e66767"></i>Enemies</span><label><input id="band" type="checkbox" checked>Hidden battles</label></p>
+  <p id="odds"></p>
+  <p id="bandkey">The shaded bands show where most of the hidden battles fell.</p>
+  <details><summary>Show the numbers</summary><table id="numbers"></table></details>
   <h3>How your squads evolved</h3>
   <p id="tested"></p>
   <ul id="report"></ul>
-  <button id="next" class="go"></button>
+  <div id="onward"><button id="next" class="go"></button></div>
 </section>
 
 <footer>

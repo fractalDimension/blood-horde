@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { samples, showChart } from './chart.js';
 import wasmText from './game-wasm.js';
 
 const $ = id => document.getElementById(id);
@@ -100,10 +101,15 @@ KINDS.forEach((k, i) => {
 // While one battle plays, background workers fight the same placement many more times with
 // different children in the squads. All of them count when the best units breed.
 const TRIALS = 100, EXTRA_WAIT = 3000;
-const trials = { run: 0, sent: 0, done: 0, active: false, setup: null };
-const addTrial = records => {
+const trials = { run: 0, sent: 0, done: 0, active: false, setup: null, timelines: [] };
+// A result is two counts, the unit records, then the battle's timeline.
+const addTrial = result => {
+  if (!result.length) return;
+  const split = 2 + result[0] * 13, records = result.slice(2, split);
   floats(records.length).set(records);
-  if (blood.bh_add_trial(game, buf, records.length)) trials.done++;
+  if (!blood.bh_add_trial(game, buf, records.length)) return;
+  trials.done++;
+  trials.timelines.push(samples(result.slice(split)));
 };
 function sendTrial(w) {
   if (!trials.active || trials.sent >= TRIALS || !w.ready) return;
@@ -119,7 +125,7 @@ function addWorker() {
     w.port.onmessage = ({ data }) => {
       w.busy = false;
       if (data.ready) w.ready = true;
-      else if (trials.active && data.run === trials.run) addTrial(data.records);
+      else if (trials.active && data.run === trials.run) addTrial(data.result);
       sendTrial(w);
     };
     w.port.onerror = () => workers.splice(workers.indexOf(w), 1);
@@ -130,7 +136,7 @@ for (let i = 0; i < Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2)
 
 function startTrials() {
   const n = blood.bh_save(game, buf, bufLen), saved = floats(n).slice();
-  Object.assign(trials, { run: trials.run + 1, sent: 0, done: 0, active: true });
+  Object.assign(trials, { run: trials.run + 1, sent: 0, done: 0, active: true, timelines: [] });
   trials.setup = { run: trials.run, seed, save: saved, squads: readSquads() };
   for (const w of workers) if (!w.busy) sendTrial(w);
 }
@@ -138,7 +144,7 @@ function startTrials() {
 function trialHere() {
   if (!trials.active || workers.some(w => w.ready) || trials.sent >= TRIALS) return;
   const n = blood.bh_trial(game, trials.sent++, buf, bufLen);
-  addTrial(floats(n * 13).slice());
+  addTrial(floats(n).slice());
 }
 // A lost round drops the hidden battles at once. A won one gives them a moment to finish.
 async function endTrials(won) {
@@ -305,6 +311,46 @@ shots.frustumCulled = false;
 shots.count = 0;
 scene.add(shots);
 
+// ---- Pictures for the unit cards: the real model, shaped by the average genes of the strain ----
+const PORTRAIT_W = 124, PORTRAIT_H = 184;
+const studio = new THREE.Scene();
+studio.background = new THREE.Color(0xe3c793);
+studio.add(new THREE.HemisphereLight(0xffffff, 0x8a5a4a, 2));
+const lamp = new THREE.DirectionalLight(0xfff0d0, 2.4);
+lamp.position.set(-3, 5, 6);
+studio.add(lamp);
+const lens = new THREE.OrthographicCamera(-1.5, 1.5, 4.3, -0.15, 0.1, 40);
+lens.position.set(5, 3.2, 9);
+lens.lookAt(0, 0, 0);
+const sitters = MODELS.slice(0, PLAYER_TYPES).map((_, i) => {
+  const geo = meshes[i].geometry.clone();
+  geo.setAttribute('aGenes', new THREE.InstancedBufferAttribute(new Float32Array(4), 4));
+  geo.setAttribute('aAgility', new THREE.InstancedBufferAttribute(new Float32Array(1), 1));
+  const m = new THREE.InstancedMesh(geo, meshes[i].material, 1);
+  m.setColorAt(0, new THREE.Color(KINDS[i].color));
+  m.frustumCulled = false;
+  studio.add(m);
+  return m;
+});
+function drawPortrait(kind, g, canvas2d) {
+  sitters.forEach((m, i) => { m.visible = i === kind; });
+  const m = sitters[kind], k = Math.min(1.5, g[0] ** 0.25);
+  m.geometry.attributes.aGenes.setXYZW(0, g[0], g[1], g[2], g[3]);
+  m.geometry.attributes.aAgility.setX(0, g[4]);
+  m.geometry.attributes.aGenes.needsUpdate = m.geometry.attributes.aAgility.needsUpdate = true;
+  m.setMatrixAt(0, new THREE.Matrix4().makeScale(k, k, k));
+  m.instanceMatrix.needsUpdate = true;
+  // Draw it in a corner of the main canvas and copy it out before the next frame paints over it.
+  const ratio = renderer.getPixelRatio(), w = PORTRAIT_W / ratio, h = PORTRAIT_H / ratio;
+  renderer.setScissorTest(true);
+  renderer.setViewport(0, 0, w, h);
+  renderer.setScissor(0, 0, w, h);
+  renderer.render(studio, lens);
+  canvas2d.getContext('2d').drawImage(canvas, 0, canvas.height - PORTRAIT_H, PORTRAIT_W, PORTRAIT_H, 0, 0, PORTRAIT_W, PORTRAIT_H);
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, innerWidth, innerHeight);
+}
+
 const ghost = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 5.6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5, depthWrite: false }));
 ghost.rotation.x = -Math.PI / 2;
 ghost.visible = false;
@@ -416,7 +462,7 @@ KINDS.slice(0, PLAYER_TYPES).forEach((k, i) => {
   const el = document.createElement('button');
   el.className = 'unit';
   el.setAttribute('role', 'radio');
-  el.innerHTML = `<div class="top"><i style="background:#${k.color.toString(16).padStart(6, '0')}"></i><b>${k.name}s</b><span class="price"></span></div><dl>${BARS.map(([label]) => `<dt>${label}</dt><dd><span></span></dd>`).join('')}</dl>`;
+  el.innerHTML = `<canvas width="${PORTRAIT_W}" height="${PORTRAIT_H}" aria-hidden="true"></canvas><div class="about"><div class="top"><b>${k.name}s</b><span class="price"></span></div><dl>${BARS.map(([label]) => `<dt>${label}</dt><dd><span></span></dd>`).join('')}</dl></div>`;
   el.addEventListener('click', () => pick(i));
   $('roster').append(el);
 });
@@ -434,6 +480,7 @@ function refreshCards() {
   [...$('roster').children].forEach((el, i) => {
     const s = strains[i];
     el.querySelector('.price').textContent = s.price;
+    drawPortrait(i, s.genes, el.querySelector('canvas'));
     el.querySelectorAll('dd span').forEach((bar, b) => {
       const f = BARS[b][1], top = Math.max(...strains.map(x => f(x.stats)));
       bar.style.width = `${Math.max(4, f(s.stats) / top * 100)}%`;
@@ -501,7 +548,7 @@ function start() {
   startTrials();
   if (!blood.bh_start(game)) return;
   ghost.visible = false;
-  say('');
+  $('about').open = false;
   refresh();
 }
 function next() {
@@ -529,7 +576,10 @@ async function finish() {
   $('report').innerHTML = changes.map(c => `<li><b>${KINDS[c.kind].name}s</b> <span class="aim">${GOALS[c.goal]}, generation ${c.generation}</span>
     <span class="price">${c.priceBefore === c.priceAfter ? `${c.priceAfter} coins` : `${c.priceBefore} → ${c.priceAfter} coins`}</span>
     <div class="traits">${TRAITS.map(([t], i) => `<span class="${{ '+': 'up', '−': 'dn' }[pct(c.after[i], c.before[i])[0]] ?? ''}">${t} <b>${pct(c.after[i], c.before[i])}</b></span>`).join('')}</div></li>`).join('');
+  const n = blood.bh_timeline(game, buf, bufLen), battle = samples(floats(n * 5).slice());
   $('result').hidden = false;
+  $('result').scrollTop = 0;
+  showChart(battle, trials.timelines);
   $('next').focus({ preventScroll: true });
 }
 $('start').addEventListener('click', start);
@@ -639,7 +689,10 @@ renderer.setAnimationLoop(now => {
     refresh();
     if (info.phase !== FIGHTING) { owed = 0; finish(); }
   }
-  if (info.phase === FIGHTING) trialHere();
+  if (info.phase === FIGHTING) {
+    trialHere();
+    say(`Also simulating this battle in the background: ${trials.done} of ${TRIALS} done`);
+  }
   controls.update();
   drawUnits(dt * (info.phase === FIGHTING ? speed : 1));
   drawLabels();

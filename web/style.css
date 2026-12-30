@@ -7,24 +7,51 @@ h1, h2, p { margin: 0; }
 #view { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
 #labels { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
 #labels span { position: absolute; left: 0; top: 0; padding: 1px 8px; border-radius: 5px; background: #2b0a12d9; font-weight: 700; font-size: 16px; line-height: 1.2; text-align: center; white-space: nowrap; }
-header { position: relative; pointer-events: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 22px; padding: 12px 20px; text-shadow: 0 2px 6px #2b0a12; }
+header { position: relative; z-index: 1; pointer-events: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 22px; padding: 12px 20px; text-shadow: 0 2px 6px #2b0a12; }
 h1 { font: 700 34px/1 "Grenze Gotisch", Grenze, serif; }
 #round { font-size: 22px; font-weight: 700; color: var(--gold); }
+#about { position: relative; pointer-events: auto; font-size: 17px; color: var(--bone); }
+#about summary { padding: 4px 8px; text-decoration: underline; text-underline-offset: 3px; }
+#about p { width: min(380px, calc(100vw - 48px)); padding: 8px 16px; background: var(--deep); text-shadow: none; }
+#about p:first-of-type { padding-top: 14px; border-radius: 8px 8px 0 0; }
+#about p:last-of-type { padding-bottom: 16px; border-radius: 0 0 8px 8px; }
+#about[open] { z-index: 2; height: 34px; }
 .count { margin-inline-start: auto; display: flex; gap: 18px; }
 .count b { font-size: 24px; font-variant-numeric: tabular-nums; }
 .ours b { color: var(--ours); }
 .theirs b { color: #ff9a8f; }
 #message { position: relative; pointer-events: none; align-self: center; margin: 4px 16px; padding: 6px 16px; border-radius: 6px; background: #2b0a12d9; text-align: center; }
 #message:empty { display: none; }
-#result { position: absolute; z-index: 1; inset: 70px 16px auto; margin: auto; width: min(560px, calc(100% - 32px)); max-height: calc(100% - 90px); overflow-y: auto; padding: 22px 26px 26px; text-align: center; background: var(--deep); border-radius: 10px; box-shadow: 0 18px 60px #000a; }
+#result { position: absolute; z-index: 1; inset: 70px 16px auto; margin: auto; width: min(640px, calc(100% - 32px)); max-height: calc(100% - 90px); overflow-y: auto; padding: 22px 26px 0; text-align: center; background: var(--deep); border-radius: 10px; box-shadow: 0 18px 60px #000a; }
 #verdict { font: 700 54px/1 "Grenze Gotisch", Grenze, serif; }
 #summary { margin: 10px 0 18px; }
 footer { position: relative; margin-top: auto; display: flex; gap: 16px; align-items: stretch; padding: 14px 20px; background: linear-gradient(#2b0a1200, #2b0a12e6 30%); }
 #money { display: flex; flex-direction: column; justify-content: center; width: 104px; flex: none; }
 #money b { font-size: 44px; line-height: 1; color: var(--gold); font-variant-numeric: tabular-nums; }
 h3 { margin: 0 0 6px; font-size: 20px; color: var(--gold); }
+#metrics { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; }
+#metrics button { padding: 6px 14px; font-size: 16px; background: #431420; }
+#metrics button[aria-checked=true] { background: var(--bone); color: #2b0a12; }
+#plot { position: relative; margin-top: 10px; }
+#chart { display: block; width: 100%; height: 200px; touch-action: pan-y; }
+#chart:focus-visible { outline: 2px solid var(--gold); }
+#chart text { fill: #d9b9a8; font-size: 13px; }
+#chart .grid { stroke: #ffffff1f; }
+#chart .hair { stroke: #ffffff80; }
+#chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#tip { position: absolute; top: 8px; padding: 6px 10px; border-radius: 6px; background: #54202b; font-size: 15px; text-align: start; white-space: nowrap; pointer-events: none; }
+#tip i, #keys i { display: inline-block; width: 14px; height: 3px; margin-inline-end: 6px; vertical-align: middle; }
+#keys { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 18px; font-size: 16px; }
+#keys label { display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; }
+#keys input { width: 18px; height: 18px; accent-color: var(--gold); }
+#bandkey, details { font-size: 15px; color: #d9b9a8; }
+summary { cursor: pointer; padding: 6px; }
+#numbers { margin: 0 auto; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#numbers th, #numbers td { padding: 2px 14px; text-align: end; }
+details + h3 { margin-top: 14px; }
+#onward { position: sticky; bottom: 0; padding: 12px 0 18px; background: var(--deep); }
 #tested { color: #d9b9a8; font-size: 16px; margin-bottom: 8px; }
-#report { list-style: none; margin: 0 0 18px; padding: 0; text-align: start; }
+#report { list-style: none; margin: 0 0 6px; padding: 0; text-align: start; }
 #report li { padding: 10px 0; border-top: 1px solid #ffffff22; }
 #report li > .price { float: inline-end; color: var(--gold); }
 .aim { color: #d9b9a8; }
@@ -51,7 +78,9 @@ button:disabled { opacity: .45; cursor: default; }
 .unit { text-align: start; padding: 6px 12px; background: #431420; }
 .unit[aria-checked=true] { border-color: var(--gold); background: #64202e; }
 .unit .top { display: flex; line-height: 1.1; justify-content: space-between; align-items: center; gap: 8px; font-size: 20px; }
-.unit .top i { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.unit { display: flex; gap: 10px; align-items: center; }
+.unit canvas { width: 62px; height: 92px; border-radius: 6px; flex: none; }
+.unit .about { flex: 1; }
 .unit .top b { flex: 1; }
 .unit .price { color: var(--gold); }
 .unit dl { margin: 6px 0 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; align-items: center; font-size: 15px; font-weight: 500; }
@@ -75,7 +104,9 @@ button:disabled { opacity: .45; cursor: default; }
   #actions { flex-direction: row-reverse; }
   #restart { padding: 4px 8px; }
   #roster { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-  .unit { padding: 6px 8px; }
+  .unit { padding: 6px; flex-direction: column; gap: 4px; }
+  .unit canvas { width: 100%; height: 56px; object-fit: contain; background: #e3c793; }
+  .unit .about { width: 100%; }
   .unit .top { flex-wrap: wrap; font-size: 16px; gap: 0 6px; }
   .unit .top b { flex: 1 0 100%; order: -1; }
   .unit dl { display: none; }

@@ -15,7 +15,7 @@ JavaScript and Three.js only draw the game and pass on clicks.
 | `game.blood` | Rounds, waves, placement, fighting, who wins |
 | `web_api.blood` | The functions the page calls |
 | `game_tests.blood` | Tests of the rules |
-| `web/` | The page and its background worker. `game-wasm.js` is generated from the Blood files |
+| `web/` | The page, its background worker and the report graph. `game-wasm.js` is generated from the Blood files |
 
 ## Play it locally
 

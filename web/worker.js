@@ -18,6 +18,6 @@ self.onmessage = ({ data }) => {
     run = data.run;
   }
   const n = blood.bh_trial(game, data.trial, buf, LEN);
-  postMessage({ run, records: floats(n * 13).slice() });
+  postMessage({ run, result: floats(n).slice() });
 };
 postMessage({ ready: true });
