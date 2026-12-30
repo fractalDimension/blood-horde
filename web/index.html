@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blood Horde</title>
-<meta name="claude:search" content="A 3D auto-battler strategy game in the browser. Spend a fixed budget placing squads of grunts, runners, brutes and archers on a sandy battlefield, then watch them fight waves of red enemies that get harder every round. Low-poly armies under a crimson sky.">
+<meta name="claude:search" content="A 3D auto-battler strategy game in the browser. Spend a fixed budget placing squads of grunts, runners, brutes and archers on a sandy battlefield, give each a goal, and watch them fight waves of red enemies. After every round the best units breed, so squads evolve while the horde gains new types. Low-poly armies under a crimson sky.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Grenze+Gotisch:wght@700&family=Grenze:wght@500;700&display=swap">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
@@ -28,15 +28,23 @@
 <section id="result" hidden>
   <h2 id="verdict"></h2>
   <p id="summary"></p>
+  <h3>How your squads evolved</h3>
+  <p id="tested"></p>
+  <ul id="report"></ul>
   <button id="next" class="go"></button>
 </section>
 
 <footer>
   <div id="money"><b id="coins">0</b><span>coins left</span></div>
-  <div id="roster" role="radiogroup" aria-label="Unit types"></div>
+  <div id="shop">
+    <div id="goals" role="radiogroup" aria-label="Goal for the squad"></div>
+    <div id="roster" role="radiogroup" aria-label="Unit types"></div>
+    <div id="traits"><p id="lineage"></p><div id="genes"></div></div>
+  </div>
   <div id="actions">
     <button id="start" class="go" disabled>Start round</button>
     <button id="speed" hidden>Speed 1×</button>
+    <button id="restart">New game</button>
   </div>
 </footer>
 <script type="module" src="game.js"></script>

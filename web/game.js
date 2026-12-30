@@ -16,7 +16,22 @@ const KINDS = [
   { name: 'Archer', color: 0x8fd14f },
   { name: 'Raider', color: 0xc0202f },
   { name: 'Spitter', color: 0xe0662a },
+  { name: 'Hound', color: 0x8a4a2a },
   { name: 'Ogre', color: 0x6b0f2b },
+  { name: 'Shieldback', color: 0x8c3b52 },
+  { name: 'Berserker', color: 0xff3b2f },
+  { name: 'Hexer', color: 0xc23a8c },
+  { name: 'Warlord', color: 0x3a0a14 },
+];
+const PLAYER_TYPES = 4;
+const GOALS = ['Hit harder', 'Go faster', 'Last longer', 'All-round'];
+// The five genes, in the order the Blood code writes them.
+const TRAITS = [
+  ['Toughness', 'More health and a bulkier body, but slower'],
+  ['Strength', 'Harder hits, thick arms and a big weapon, but slower swings'],
+  ['Ferocity', 'More attacks per second, shown by spikes'],
+  ['Reach', 'Hits from further away with a longer weapon'],
+  ['Agility', 'Moves faster on longer legs with a leaner body'],
 ];
 const REASONS = {
   [-3]: 'Place squads on your half of the field.',
@@ -29,27 +44,108 @@ const bytes = Uint8Array.from(atob(wasmText), c => c.charCodeAt(0));
 const { instance } = await WebAssembly.instantiate(bytes, {});
 const blood = instance.exports;
 blood.__wasm_call_ctors?.();
-const bufLen = MAX_UNITS * FIELDS;
+const bufLen = 9000;
 const buf = blood.blood_alloc(bufLen * 4, 16) >>> 0;
 // Memory can grow and move, so make a fresh view for every read.
 const floats = n => new Float32Array(blood.memory.buffer, buf, n);
 
-const game = blood.bh_new(BigInt(Math.floor(Math.random() * 2 ** 31)));
+const newSeed = () => BigInt(Math.floor(Math.random() * 2 ** 31));
+const SAVE_KEY = 'blood-horde-save';
+function save() {
+  const n = blood.bh_save(game, buf, bufLen);
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify([...floats(n)])); } catch { /* Playing without a save still works. */ }
+}
+function loadGame() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SAVE_KEY));
+    if (Array.isArray(saved) && saved.length <= bufLen) {
+      floats(saved.length).set(saved);
+      return blood.bh_load(seed, buf, saved.length);
+    }
+  } catch { /* No save, or one that cannot be read. */ }
+  return 0n;
+}
+let seed = newSeed();
+let game = loadGame() || blood.bh_new(seed);
 const readInfo = () => {
-  blood.bh_info(game, buf, 6);
-  const [phase, round, money, budget, ours, theirs] = floats(6);
-  return { phase, round, money, budget, ours, theirs };
+  blood.bh_info(game, buf, 7);
+  const [phase, round, money, budget, ours, theirs, enemyTypes] = floats(7);
+  return { phase, round, money, budget, ours, theirs, enemyTypes };
 };
 const readUnits = () => { const n = blood.bh_units(game, buf, bufLen); return floats(n * FIELDS).slice(); };
+const readGenes = () => { const n = blood.bh_genes(game, buf, bufLen); return floats(n * 5).slice(); };
 const readSquads = () => {
-  const n = blood.bh_squads(game, buf, bufLen), f = floats(n * 5);
-  return Array.from({ length: n }, (_, i) => ({ id: f[i * 5], kind: f[i * 5 + 1], x: f[i * 5 + 2], z: f[i * 5 + 3], price: f[i * 5 + 4] }));
+  const n = blood.bh_squads(game, buf, bufLen), f = floats(n * 6);
+  return Array.from({ length: n }, (_, i) => ({ id: f[i * 6], kind: f[i * 6 + 1], x: f[i * 6 + 2], z: f[i * 6 + 3], price: f[i * 6 + 4], goal: f[i * 6 + 5] }));
+};
+const readStrain = (kind, goal) => {
+  blood.bh_strain(game, kind, goal, buf, 12);
+  const f = [...floats(12)];
+  return { stats: f.slice(0, 5), price: f[5], generation: f[6], genes: f.slice(7) };
+};
+const readChanges = () => {
+  const n = blood.bh_changes(game, buf, bufLen), f = floats(n * 16).slice();
+  return Array.from({ length: n }, (_, i) => {
+    const c = [...f.slice(i * 16, i * 16 + 16)];
+    return { kind: c[0], goal: c[1], generation: c[2], before: c.slice(3, 8), after: c.slice(8, 13), priceBefore: c[13], priceAfter: c[14], tested: c[15] };
+  });
 };
 KINDS.forEach((k, i) => {
-  blood.bh_type(i, buf, 7);
-  const [price, hp, damage, rate, range, speed, size] = floats(7);
-  Object.assign(k, { price, hp, damage, rate, range, speed, size });
+  blood.bh_type(i, buf, 5);
+  k.base = [...floats(5)];
+  k.ranged = k.base[3] > 3;
 });
+
+// ---- Hidden battles ----
+// While one battle plays, background workers fight the same placement many more times with
+// different children in the squads. All of them count when the best units breed.
+const TRIALS = 100, EXTRA_WAIT = 3000;
+const trials = { run: 0, sent: 0, done: 0, active: false, setup: null };
+const addTrial = records => {
+  floats(records.length).set(records);
+  if (blood.bh_add_trial(game, buf, records.length)) trials.done++;
+};
+function sendTrial(w) {
+  if (!trials.active || trials.sent >= TRIALS || !w.ready) return;
+  const first = w.run !== trials.run;
+  w.run = trials.run;
+  w.busy = true;
+  w.port.postMessage({ trial: trials.sent++, ...(first ? trials.setup : {}) });
+}
+const workers = [];
+function addWorker() {
+  try {
+    const w = { port: new Worker(new URL('worker.js', import.meta.url), { type: 'module' }), ready: false, busy: false, run: 0 };
+    w.port.onmessage = ({ data }) => {
+      w.busy = false;
+      if (data.ready) w.ready = true;
+      else if (trials.active && data.run === trials.run) addTrial(data.records);
+      sendTrial(w);
+    };
+    w.port.onerror = () => workers.splice(workers.indexOf(w), 1);
+    workers.push(w);
+  } catch { /* Without workers the page fights a few hidden battles itself. */ }
+}
+for (let i = 0; i < Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)); i++) addWorker();
+
+function startTrials() {
+  const n = blood.bh_save(game, buf, bufLen), saved = floats(n).slice();
+  Object.assign(trials, { run: trials.run + 1, sent: 0, done: 0, active: true });
+  trials.setup = { run: trials.run, seed, save: saved, squads: readSquads() };
+  for (const w of workers) if (!w.busy) sendTrial(w);
+}
+// Used only when the browser gave us no working background workers.
+function trialHere() {
+  if (!trials.active || workers.some(w => w.ready) || trials.sent >= TRIALS) return;
+  const n = blood.bh_trial(game, trials.sent++, buf, bufLen);
+  addTrial(floats(n * 13).slice());
+}
+// A lost round drops the hidden battles at once. A won one gives them a moment to finish.
+async function endTrials(won) {
+  const until = performance.now() + (won && workers.some(w => w.ready) ? EXTRA_WAIT : 0);
+  while (trials.done < TRIALS && performance.now() < until) await new Promise(r => setTimeout(r, 50));
+  trials.active = false;
+}
 
 // ---- Scene ----
 const canvas = $('view');
@@ -64,6 +160,7 @@ controls.target.set(0, 0, 3);
 controls.maxPolarAngle = 1.35;
 controls.minDistance = 15;
 controls.maxDistance = 130;
+controls.zoomToCursor = true;
 
 scene.add(new THREE.HemisphereLight(0xffd9c0, 0x6b2a2a, 1.6));
 const sun = new THREE.DirectionalLight(0xfff0d0, 2.6);
@@ -103,36 +200,98 @@ flat(HALF_WIDTH * 2 + 3, 0.35, 0xf3e6cc, 0.02);
   scene.add(rocks);
 }
 
-// ---- Unit models: a few simple shapes merged per type, facing +z, body radius 1 ----
-const part = (geo, shade, x, y, z, rx = 0, rz = 0) => {
+// ---- Unit models ----
+// A few simple shapes per type, facing +z, body radius 1. Each shape is tagged with the body part
+// it belongs to, and the vertex shader below stretches the parts by the unit's genes.
+const LEG = 0, BODY = 1, HEAD = 2, WEAPON = 3, SPIKE = 4, ARM = 5;
+const NONE = [0, 0, 0], ALONG_Z = [0, 0, 1], ALONG_Y = [0, 1, 0];
+const part = (kind, geo, shade, x, y, z, { rx = 0, rz = 0, pivot = [x, y, z], long = NONE } = {}) => {
   const g = geo.index ? geo.toNonIndexed() : geo;
   g.rotateX(rx); g.rotateZ(rz); g.translate(x, y, z);
-  const c = new Float32Array(g.attributes.position.count * 3).fill(shade);
-  g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  const n = g.attributes.position.count;
+  const each = (name, v) => g.setAttribute(name, new THREE.BufferAttribute(Float32Array.from({ length: n * v.length }, (_, i) => v[i % v.length]), v.length));
+  each('color', [shade, shade, shade]);
+  each('aPart', [kind]);
+  each('aPivot', pivot);
+  each('aLong', long);
   return g;
 };
 const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
 const ball = r => new THREE.IcosahedronGeometry(r, 1);
 const cone = (r, h) => new THREE.ConeGeometry(r, h, 6);
-const legs = (w = 0.36) => [part(box(w, 0.9, w), 0.45, -0.38, 0.45, 0), part(box(w, 0.9, w), 0.45, 0.38, 0.45, 0)];
+const legs = (w = 0.36, gap = 0.38) => [-gap, gap].map(x => part(LEG, box(w, 0.9, w), 0.45, x, 0.45, 0));
+const arms = (x, y, z = 0.35, w = 0.3) => [-x, x].map(s => part(ARM, box(w, w, 0.9), 0.8, s, y, z, { pivot: [s, y, 0] }));
+// Spikes start at size zero and grow with Ferocity.
+const spikes = (shoulder, y, head) => [
+  ...[-shoulder, shoulder].map(x => part(SPIKE, cone(0.2, 0.9), 2.4, x, y + 0.4, 0, { rz: -Math.sign(x) * 0.5, pivot: [x, y, 0] })),
+  part(SPIKE, cone(0.17, 0.9), 2.4, 0, head + 0.4, 0, { pivot: [0, head, 0] }),
+  part(SPIKE, cone(0.17, 0.8), 2.4, 0, y, -0.7, { rx: -1.9, pivot: [0, y, -0.35] }),
+];
 const MODELS = [
   // Grunt: sword and shield.
-  [...legs(), part(box(1.3, 1.3, 0.8), 1, 0, 1.5, 0), part(ball(0.48), 1.5, 0, 2.6, 0), part(box(0.14, 0.2, 1.7), 2, 0.85, 1.5, 0.9), part(box(0.9, 1.1, 0.16), 0.6, -0.6, 1.5, 0.6)],
+  [...legs(), part(BODY, box(1.2, 1.3, 0.8), 1, 0, 1.5, 0), part(HEAD, ball(0.48), 1.5, 0, 2.6, 0), ...arms(0.75, 1.6), part(WEAPON, box(0.14, 0.2, 1.7), 2, 0.8, 1.6, 1.5, { pivot: [0.8, 1.6, 0.75], long: ALONG_Z }), part(ARM, box(0.9, 1.1, 0.16), 0.6, -0.65, 1.5, 0.85), ...spikes(0.55, 2.1, 3)],
   // Runner: leaning, two blades.
-  [...legs(0.28), part(box(0.9, 1.4, 0.7), 1, 0, 1.5, 0.2, 0.35), part(ball(0.44), 1.5, 0, 2.5, 0.5), part(cone(0.16, 1.4), 2, 0.7, 1.3, 0.9, 1.57), part(cone(0.16, 1.4), 2, -0.7, 1.3, 0.9, 1.57)],
+  [...legs(0.28), part(BODY, box(0.85, 1.4, 0.7), 1, 0, 1.5, 0.2, { rx: 0.35 }), part(HEAD, ball(0.44), 1.5, 0, 2.5, 0.5), ...arms(0.6, 1.5, 0.4, 0.22), ...[-0.65, 0.65].map(x => part(WEAPON, cone(0.16, 1.4), 2, x, 1.5, 1.4, { rx: 1.57, pivot: [x, 1.5, 0.75], long: ALONG_Z })), ...spikes(0.4, 2.1, 2.9)],
   // Brute: wide, with a club.
-  [...legs(0.5), part(box(1.4, 1.4, 0.9), 1, 0, 1.6, 0), part(ball(0.4), 1.7, 0, 2.6, 0.1), part(box(0.24, 0.24, 1), 0.5, 0.85, 1.7, 0.5), part(ball(0.36), 0.35, 0.85, 1.7, 1)],
+  [...legs(0.5), part(BODY, box(1.4, 1.4, 0.9), 1, 0, 1.6, 0), part(HEAD, ball(0.4), 1.7, 0, 2.6, 0.1), ...arms(0.85, 1.7, 0.3, 0.38), part(WEAPON, box(0.24, 0.24, 1), 0.5, 0.85, 1.7, 1, { pivot: [0.85, 1.7, 0.6], long: ALONG_Z }), part(WEAPON, ball(0.36), 0.35, 0.85, 1.7, 1.55, { pivot: [0.85, 1.7, 0.6], long: ALONG_Z }), ...spikes(0.65, 2.25, 2.95)],
   // Archer: hood and bow.
-  [...legs(0.28), part(box(0.9, 1.3, 0.6), 1, 0, 1.5, 0), part(cone(0.6, 1.1), 0.7, 0, 2.8, 0), part(new THREE.TorusGeometry(0.9, 0.08, 4, 10, Math.PI), 0.4, 0, 1.6, 0.9, 0, -Math.PI / 2)],
+  [...legs(0.28), part(BODY, box(0.9, 1.3, 0.6), 1, 0, 1.5, 0), part(HEAD, cone(0.6, 1.1), 0.7, 0, 2.8, 0), ...arms(0.55, 1.6, 0.4, 0.2), part(WEAPON, new THREE.TorusGeometry(0.9, 0.08, 4, 10, Math.PI), 0.4, 0, 1.6, 0.9, { rz: -Math.PI / 2, long: ALONG_Y }), ...spikes(0.42, 2.1, 3.2)],
   // Raider: horns and an axe.
-  [...legs(), part(box(1.3, 1.3, 0.8), 1, 0, 1.5, 0), part(ball(0.48), 0.6, 0, 2.6, 0), part(cone(0.15, 0.7), 2.2, -0.45, 3, 0, 0, 0.5), part(cone(0.15, 0.7), 2.2, 0.45, 3, 0, 0, -0.5), part(box(0.14, 0.7, 1.5), 1.8, 0.85, 1.6, 0.8)],
+  [...legs(), part(BODY, box(1.3, 1.3, 0.8), 1, 0, 1.5, 0), part(HEAD, ball(0.48), 0.6, 0, 2.6, 0), part(HEAD, cone(0.15, 0.7), 2.2, -0.45, 3, 0, { rz: 0.5 }), part(HEAD, cone(0.15, 0.7), 2.2, 0.45, 3, 0, { rz: -0.5 }), part(WEAPON, box(0.14, 0.7, 1.5), 1.8, 0.85, 1.6, 0.8)],
   // Spitter: hunched, big head.
-  [...legs(0.3), part(box(0.9, 0.9, 1), 1, 0, 1.3, 0), part(ball(0.75), 1.2, 0, 2.2, 0.5), part(cone(0.3, 0.7), 0.4, 0, 2.1, 1.3, 1.57)],
+  [...legs(0.3), part(BODY, box(0.9, 0.9, 1), 1, 0, 1.3, 0), part(HEAD, ball(0.75), 1.2, 0, 2.2, 0.5), part(HEAD, cone(0.3, 0.7), 0.4, 0, 2.1, 1.3, { rx: 1.57 })],
+  // Hound: low, on four legs.
+  [part(BODY, box(0.8, 0.7, 1.9), 1, 0, 1, 0), part(HEAD, box(0.6, 0.6, 0.7), 0.7, 0, 1.4, 1.2), part(HEAD, box(0.35, 0.25, 0.5), 1.6, 0, 1.3, 1.7), ...[[-0.3, 0.7], [0.3, 0.7], [-0.3, -0.7], [0.3, -0.7]].map(([x, z]) => part(LEG, box(0.2, 0.8, 0.2), 0.45, x, 0.4, z)), part(BODY, cone(0.12, 0.8), 0.6, 0, 1.4, -1.2, { rx: -1 })],
   // Ogre: horned giant.
-  [...legs(0.55), part(box(1.9, 1.7, 1.3), 1, 0, 1.7, 0), part(ball(0.5), 0.7, 0, 2.8, 0.3), part(cone(0.2, 1), 2.2, -0.6, 3.2, 0.3, 0, 0.7), part(cone(0.2, 1), 2.2, 0.6, 3.2, 0.3, 0, -0.7), part(box(0.5, 0.5, 2), 0.4, 1.2, 1.7, 1.1)],
+  [...legs(0.55), part(BODY, box(1.9, 1.7, 1.3), 1, 0, 1.7, 0), part(HEAD, ball(0.5), 0.7, 0, 2.8, 0.3), part(HEAD, cone(0.2, 1), 2.2, -0.6, 3.2, 0.3, { rz: 0.7 }), part(HEAD, cone(0.2, 1), 2.2, 0.6, 3.2, 0.3, { rz: -0.7 }), part(WEAPON, box(0.5, 0.5, 2), 0.4, 1.2, 1.7, 1.1)],
+  // Shieldback: hides behind a wall of a shield.
+  [...legs(), part(BODY, box(1.2, 1.2, 0.8), 0.8, 0, 1.4, 0), part(HEAD, ball(0.4), 1.3, 0, 2.3, 0), part(ARM, box(1.9, 2.1, 0.22), 1.5, 0, 1.4, 0.8), part(ARM, ball(0.3), 2.2, 0, 1.4, 0.95)],
+  // Berserker: two big blades held high.
+  [...legs(0.3), part(BODY, box(1.1, 1.3, 0.7), 1, 0, 1.5, 0.1, { rx: 0.25 }), part(HEAD, cone(0.45, 1), 0.6, 0, 2.7, 0.3), part(WEAPON, box(0.12, 1.7, 0.5), 2, 0.9, 2.4, 0.4), part(WEAPON, box(0.12, 1.7, 0.5), 2, -0.9, 2.4, 0.4)],
+  // Hexer: robe, tall hat and a staff.
+  [part(BODY, cone(0.95, 2.4), 1, 0, 1.2, 0), part(HEAD, ball(0.42), 1.8, 0, 2.4, 0), part(HEAD, cone(0.55, 1.5), 0.5, 0, 3.3, 0), part(WEAPON, box(0.12, 2.8, 0.12), 0.4, 0.85, 1.5, 0.5), part(WEAPON, ball(0.28), 2.4, 0.85, 3, 0.5)],
+  // Warlord: crowned giant with a huge blade.
+  [...legs(0.5), part(BODY, box(1.6, 1.6, 1.1), 1.6, 0, 1.7, 0), part(HEAD, ball(0.5), 2.4, 0, 2.8, 0.1), ...[-0.4, 0, 0.4].map(x => part(HEAD, cone(0.14, 0.7), 5, x, 3.4, 0.1)), part(WEAPON, box(0.25, 0.6, 2.6), 5, 1.1, 1.8, 1.3)],
 ];
+// How genes shape a body. Change the look of a trait here. With every gene at 1 nothing moves.
+const SHAPE_VARS = `
+attribute float aPart; attribute vec3 aPivot; attribute vec3 aLong;
+attribute vec4 aGenes; attribute float aAgility;
+`;
+const SHAPE = `
+{
+  float tough = aGenes.x, strength = aGenes.y, ferocity = aGenes.z, reach = aGenes.w;
+  float width = clamp(pow(tough, 0.25) * pow(aAgility, -0.3), 0.55, 1.8);
+  float legLength = clamp(pow(aAgility, 0.5), 0.7, 2.2);
+  float muscle = clamp(pow(strength, 0.5), 0.6, 2.8);
+  vec3 q = transformed - aPivot;
+  if (aPart < 0.5) {
+    transformed.y *= legLength;
+    transformed.x *= width;
+  } else {
+    if (aPart < 1.5) transformed.xz *= width;
+    else if (aPart > 2.5) {
+      if (aPart < 3.5) q *= mix(vec3(muscle), vec3(clamp(pow(reach, 0.7) * pow(strength, 0.25), 0.6, 4.0)), aLong);
+      else if (aPart < 4.5) q *= clamp((ferocity - 1.0) * 1.1, 0.0, 2.2);
+      else q *= muscle;
+      transformed = aPivot * vec3(width, 1.0, 1.0) + q;
+    }
+    transformed.y += 0.9 * (legLength - 1.0);
+  }
+  transformed.z += transformed.y * clamp((aAgility - 1.0) * 0.14, 0.0, 0.55);
+}
+`;
+const shaped = material => {
+  material.onBeforeCompile = shader => {
+    shader.vertexShader = SHAPE_VARS + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n${SHAPE}`);
+  };
+  return material;
+};
 const meshes = MODELS.map(parts => {
-  const m = new THREE.InstancedMesh(mergeGeometries(parts), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), MAX_UNITS);
+  const m = new THREE.InstancedMesh(mergeGeometries(parts), shaped(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })), MAX_UNITS);
+  m.customDepthMaterial = shaped(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
+  m.geometry.setAttribute('aGenes', new THREE.InstancedBufferAttribute(new Float32Array(MAX_UNITS * 4), 4));
+  m.geometry.setAttribute('aAgility', new THREE.InstancedBufferAttribute(new Float32Array(MAX_UNITS), 1));
   m.setColorAt(0, new THREE.Color());
   m.castShadow = true;
   m.frustumCulled = false;
@@ -153,8 +312,15 @@ scene.add(ghost);
 
 // ---- Drawing the units ----
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-let units = readUnits(), looks = [], arrows = [];
-const resetLooks = () => { looks = []; arrows = []; };
+let units, genes, looks, arrows;
+// Genes only change between battles, so they are read when the armies do.
+function readArmies() {
+  units = readUnits();
+  genes = readGenes();
+  looks = [];
+  arrows = [];
+}
+readArmies();
 const dummy = new THREE.Object3D(), tint = new THREE.Color(), a = new THREE.Vector3(), b = new THREE.Vector3();
 
 function drawUnits(dt) {
@@ -179,6 +345,9 @@ function drawUnits(dt) {
     dummy.updateMatrix();
     const mesh = meshes[kind], k = counts[kind]++;
     mesh.setMatrixAt(k, dummy.matrix);
+    const g = i * 5;
+    mesh.geometry.attributes.aGenes.setXYZW(k, genes[g], genes[g + 1], genes[g + 2], genes[g + 3]);
+    mesh.geometry.attributes.aAgility.setX(k, genes[g + 4]);
     // Wounded units darken.
     mesh.setColorAt(k, tint.set(KINDS[kind].color).multiplyScalar(0.35 + 0.65 * health));
   }
@@ -186,6 +355,8 @@ function drawUnits(dt) {
     m.count = counts[k];
     m.instanceMatrix.needsUpdate = true;
     m.instanceColor.needsUpdate = true;
+    m.geometry.attributes.aGenes.needsUpdate = true;
+    m.geometry.attributes.aAgility.needsUpdate = true;
   });
   let k = 0;
   arrows = arrows.filter(s => (s.t += dt * s.rate) < 1);
@@ -208,7 +379,7 @@ function drawUnits(dt) {
 function addShots(before) {
   for (let o = 0; o < units.length; o += FIELDS) {
     const kind = units[o + 4];
-    if (KINDS[kind].range < 3 || units[o + 7] >= before[o + 7] || units[o + 2] <= 0) continue;
+    if (!KINDS[kind].ranged || units[o + 7] >= before[o + 7] || units[o + 2] <= 0) continue;
     const t = units[o + 6] * FIELDS, d = Math.hypot(units[t] - units[o], units[t + 1] - units[o + 1]);
     arrows.push({ x0: units[o], z0: units[o + 1], x1: units[t], z1: units[t + 1], t: 0, rate: 30 / Math.max(d, 3), arc: d * 0.15, color: units[o + 3] ? 0xff8a3a : 0xfff6dc });
   }
@@ -216,18 +387,71 @@ function addShots(before) {
 
 // ---- Interface ----
 let info = readInfo(), picked = 0, speed = 1, pointer = null;
-const best = key => Math.max(...KINDS.slice(0, 4).map(key));
-const bars = [['Health', k => k.hp], ['Damage', k => k.damage * k.rate], ['Range', k => k.range], ['Speed', k => k.speed]];
-KINDS.slice(0, 4).forEach((k, i) => {
+let goal = 0, strains = [];
+const pct = (now, was) => { const p = Math.round((now / was - 1) * 100); return `${p > 0 ? '+' : p < 0 ? '−' : '±'}${Math.abs(p)}%`; };
+const BARS = [['Health', s => s[0]], ['Damage', s => s[1] * s[2]], ['Range', s => s[3]], ['Speed', s => s[4]]];
+KINDS.slice(0, PLAYER_TYPES).forEach((k, i) => {
   const el = document.createElement('button');
   el.className = 'unit';
   el.setAttribute('role', 'radio');
-  el.innerHTML = `<div class="top"><i style="background:#${k.color.toString(16).padStart(6, '0')}"></i><b>${k.name}s</b><span class="price">${k.price}</span></div><dl>${bars.map(([label, f]) => `<dt>${label}</dt><dd><span style="width:${Math.max(4, f(k) / best(f) * 100)}%"></span></dd>`).join('')}</dl>`;
+  el.innerHTML = `<div class="top"><i style="background:#${k.color.toString(16).padStart(6, '0')}"></i><b>${k.name}s</b><span class="price"></span></div><dl>${BARS.map(([label]) => `<dt>${label}</dt><dd><span></span></dd>`).join('')}</dl>`;
   el.addEventListener('click', () => pick(i));
   $('roster').append(el);
 });
+GOALS.forEach((name, i) => {
+  const el = document.createElement('button');
+  el.textContent = name;
+  el.setAttribute('role', 'radio');
+  el.addEventListener('click', () => { goal = i; refreshCards(); refresh(); showGhost(); });
+  $('goals').append(el);
+});
+
+// Cards show each type as bred for the chosen goal.
+function refreshCards() {
+  strains = KINDS.slice(0, PLAYER_TYPES).map((_, i) => readStrain(i, goal));
+  [...$('roster').children].forEach((el, i) => {
+    const s = strains[i];
+    el.querySelector('.price').textContent = s.price;
+    el.querySelectorAll('dd span').forEach((bar, b) => {
+      const f = BARS[b][1], top = Math.max(...strains.map(x => f(x.stats)));
+      bar.style.width = `${Math.max(4, f(s.stats) / top * 100)}%`;
+    });
+  });
+  [...$('goals').children].forEach((el, i) => el.setAttribute('aria-checked', i === goal));
+  refreshTraits();
+}
+
+TRAITS.forEach(([name, about]) => {
+  const el = document.createElement('div');
+  el.title = about;
+  el.innerHTML = `<span>${name}</span> <b></b><div class="meter"><i></i></div>`;
+  $('genes').append(el);
+});
+// Meters run from ×0.4 to ×10 on a scale where doubling is always the same distance.
+const along = x => Math.log(x / 0.4) / Math.log(25) * 100;
+function refreshTraits() {
+  const s = strains[picked], top = Math.max(...s.genes), start = along(1);
+  const favoured = s.genes.map(x => x > 1.1 && x > top * 0.8);
+  const names = TRAITS.filter((_, i) => favoured[i]).map(t => t[0]);
+  $('lineage').textContent = `${KINDS[picked].name}s, ${GOALS[goal].toLowerCase()}, generation ${s.generation}. ${names.length ? `Favouring ${names.join(' and ')}.` : 'No clear favourite trait yet.'}`;
+  [...$('genes').children].forEach((el, i) => {
+    const at = along(s.genes[i]);
+    el.className = favoured[i] ? 'fav' : '';
+    el.querySelector('b').textContent = `×${s.genes[i].toFixed(1)}`;
+    const bar = el.querySelector('i');
+    bar.style.left = `${Math.min(at, start)}%`;
+    bar.style.width = `${Math.max(1.5, Math.abs(at - start))}%`;
+  });
+}
 const say = text => { $('message').textContent = text; };
-const HINT = 'Pick a unit, then click your half to place a squad of 20. Click a squad to take it back.';
+const HINT = 'Pick a goal and a unit, then click your half to place a squad of 20. Click a squad to take it back.';
+// A new enemy type joins when the count rises from the round before; the newest is the last in.
+let knownTypes = 0;
+function greet() {
+  const joined = knownTypes && info.enemyTypes > knownTypes;
+  knownTypes = info.enemyTypes;
+  say(joined ? `New enemy: ${KINDS[PLAYER_TYPES + info.enemyTypes - 1].name}s have joined the horde.` : HINT);
+}
 
 function refresh() {
   info = readInfo();
@@ -239,14 +463,18 @@ function refresh() {
   $('start').hidden = !placing;
   $('start').disabled = info.ours === 0;
   $('speed').hidden = placing;
+  $('restart').hidden = !placing;
+  for (const el of $('goals').children) el.disabled = !placing;
   [...$('roster').children].forEach((el, i) => {
-    el.disabled = !placing || KINDS[i].price > info.money;
+    el.disabled = !placing || strains[i].price > info.money;
     el.setAttribute('aria-checked', i === picked);
   });
 }
-function pick(i) { picked = i; refresh(); showGhost(); }
+function pick(i) { picked = i; refreshTraits(); refresh(); showGhost(); }
 
 function start() {
+  if (info.phase !== PLACING || info.ours === 0) return;
+  startTrials();
   if (!blood.bh_start(game)) return;
   ghost.visible = false;
   say('');
@@ -255,23 +483,54 @@ function start() {
 function next() {
   if (!blood.bh_next(game)) return;
   $('result').hidden = true;
-  resetLooks();
-  units = readUnits();
+  readArmies();
+  refreshCards();
   refresh();
-  say(HINT);
+  greet();
 }
-function finish() {
+async function finish() {
   const won = info.phase === WON;
+  if (won && trials.done < TRIALS) say('Breeding the best units…');
+  await endTrials(won);
+  say('');
+  blood.bh_evolve(game);
   $('verdict').textContent = won ? 'Victory' : info.phase === LOST ? 'Defeat' : 'Nobody left';
   $('summary').textContent = won ? `${info.ours} of your units survived round ${info.round}.`
     : info.phase === LOST ? `${info.theirs} enemies survived. The same wave is waiting for you.`
     : 'Both sides fell at once. The same wave is waiting for you.';
   $('next').textContent = won ? `Go to round ${info.round + 1}` : 'Try again';
+  save();
+  const changes = readChanges();
+  $('tested').textContent = `${(trials.done + 1).toLocaleString('en-US')} battles fought with your placement, ${changes.reduce((n, c) => n + c.tested, 0).toLocaleString('en-US')} units scored.`;
+  $('report').innerHTML = changes.map(c => `<li><b>${KINDS[c.kind].name}s</b> <span class="aim">${GOALS[c.goal]}, generation ${c.generation}</span>
+    <span class="price">${c.priceBefore === c.priceAfter ? `${c.priceAfter} coins` : `${c.priceBefore} → ${c.priceAfter} coins`}</span>
+    <div class="traits">${TRAITS.map(([t], i) => `<span class="${{ '+': 'up', '−': 'dn' }[pct(c.after[i], c.before[i])[0]] ?? ''}">${t} <b>${pct(c.after[i], c.before[i])}</b></span>`).join('')}</div></li>`).join('');
   $('result').hidden = false;
   $('next').focus({ preventScroll: true });
 }
 $('start').addEventListener('click', start);
 $('next').addEventListener('click', next);
+// Starting over throws away every evolved squad, so it takes a second click.
+let sure = 0;
+$('restart').addEventListener('click', () => {
+  if (!sure) {
+    $('restart').textContent = 'Lose all progress?';
+    sure = setTimeout(() => { sure = 0; $('restart').textContent = 'New game'; }, 4000);
+    return;
+  }
+  clearTimeout(sure);
+  sure = 0;
+  $('restart').textContent = 'New game';
+  blood.bh_free(game);
+  seed = newSeed();
+  game = blood.bh_new(seed);
+  save();
+  knownTypes = 0;
+  readArmies();
+  refreshCards();
+  refresh();
+  greet();
+});
 $('speed').addEventListener('click', () => { speed = speed === 4 ? 1 : speed * 2; $('speed').textContent = `Speed ${speed}×`; });
 addEventListener('keydown', e => {
   if (e.key >= '1' && e.key <= '4' && !$('roster').children[e.key - 1].disabled) pick(e.key - 1);
@@ -290,8 +549,9 @@ function showGhost() {
   ghost.visible = !!over;
   if (!over) return;
   const s = squadAt(pointer), at = s ?? pointer;
+  if (s) say(`${KINDS[s.kind].name}s, goal: ${GOALS[s.goal].toLowerCase()}. Click to take them back for ${s.price} coins.`);
   ghost.position.set(at.x, 0.06, at.z);
-  ghost.material.color.set(s ? 0xf5b83d : blood.bh_quote(game, picked, pointer.x, pointer.z) >= 0 ? 0x2f7fd0 : 0xc0202f);
+  ghost.material.color.set(s ? 0xf5b83d : blood.bh_quote(game, picked, goal, pointer.x, pointer.z) >= 0 ? 0x2f7fd0 : 0xc0202f);
 }
 let down = null;
 canvas.addEventListener('pointerdown', e => { down = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY } : null; });
@@ -307,12 +567,11 @@ canvas.addEventListener('pointerup', e => {
     blood.bh_remove(game, s.id);
     say(`${KINDS[s.kind].name}s taken back for ${s.price} coins.`);
   } else {
-    const id = blood.bh_place(game, picked, p.x, p.z);
+    const id = blood.bh_place(game, picked, goal, p.x, p.z);
     if (id < 0) return say(REASONS[id] ?? 'That squad cannot go there.');
-    say(`${KINDS[picked].name}s placed.`);
+    say(`${KINDS[picked].name}s placed. Goal: ${GOALS[goal].toLowerCase()}.`);
   }
-  resetLooks();
-  units = readUnits();
+  readArmies();
   refresh();
   showGhost();
 });
@@ -326,7 +585,8 @@ function resize() {
   camera.aspect = w / h;
   // Narrow screens stand further back so the whole field stays in view.
   const back = Math.max(1, 1.25 / camera.aspect), wide = w > h;
-  camera.updateProjectionMatrix();
+  // Slide the picture up so the field is not hidden behind the shop.
+  camera.setViewOffset(w, h, 0, document.querySelector('footer').offsetHeight * 0.4, w, h);
   // Keep the player's own camera angle unless the screen was turned.
   if (wide === lastWide) return;
   lastWide = wide;
@@ -355,9 +615,11 @@ renderer.setAnimationLoop(now => {
     refresh();
     if (info.phase !== FIGHTING) { owed = 0; finish(); }
   }
+  if (info.phase === FIGHTING) trialHere();
   controls.update();
   drawUnits(dt * (info.phase === FIGHTING ? speed : 1));
   renderer.render(scene, camera);
 });
+refreshCards();
 pick(0);
-say(HINT);
+greet();
