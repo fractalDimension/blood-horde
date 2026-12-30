@@ -17,7 +17,7 @@ pub fn type_name(kind: u64) -> str {
     }
 }
 
-/// Prints what each squad costs. The game itself is the web page in `web/`.
+/// Prints what each squad costs. The game itself is the web page in `docs/`.
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     for kind in 0..PLAYER_TYPES {
         std.sys.Stdio.write_out("${type_name(kind)}: ${squad_price(base_stats(kind))}\n")?
