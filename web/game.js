@@ -375,6 +375,28 @@ function drawUnits(dt) {
   shots.instanceColor.needsUpdate = true;
 }
 
+// Before the round, each squad's goal floats above its far edge.
+let labels = [];
+function readLabels() {
+  labels = info.phase === PLACING ? readSquads().map(s => {
+    const el = document.createElement('span');
+    el.textContent = GOALS[s.goal];
+    return { el, x: s.x, z: s.z - 2.8, y: 0 };
+  }) : [];
+  // Stand clear of the tallest unit in the squad's far row.
+  for (let o = 0; o < units.length; o += FIELDS) {
+    for (const l of labels) if (!units[o + 3] && Math.abs(units[o] - l.x) < 3.6 && Math.abs(units[o + 1] - l.z) < 1) l.y = Math.max(l.y, units[o + 8] * (3.6 + 1.2 * Math.max(0, Math.sqrt(genes[o / FIELDS * 5 + 4]) - 1)));
+  }
+  $('labels').replaceChildren(...labels.map(l => l.el));
+}
+function drawLabels() {
+  for (const l of labels) {
+    a.set(l.x, l.y, l.z).project(camera);
+    l.el.hidden = a.z > 1;
+    l.el.style.transform = `translate(${(a.x + 1) / 2 * innerWidth}px, ${(1 - a.y) / 2 * innerHeight}px) translate(-50%, -100%)`;
+  }
+}
+
 // A ranged unit whose cooldown just restarted has fired: show it.
 function addShots(before) {
   for (let o = 0; o < units.length; o += FIELDS) {
@@ -454,7 +476,9 @@ function greet() {
 }
 
 function refresh() {
+  const was = info.phase;
   info = readInfo();
+  if (info.phase === PLACING || info.phase !== was) readLabels();
   $('round').textContent = `Round ${info.round}`;
   $('ours').textContent = info.ours;
   $('theirs').textContent = info.theirs;
@@ -618,6 +642,7 @@ renderer.setAnimationLoop(now => {
   if (info.phase === FIGHTING) trialHere();
   controls.update();
   drawUnits(dt * (info.phase === FIGHTING ? speed : 1));
+  drawLabels();
   renderer.render(scene, camera);
 });
 refreshCards();
