@@ -54,6 +54,8 @@ pub struct Squad {
     pub x: f32
     pub z: f32
     pub price: u32
+    /// Picks how its units scatter. It stays with the squad when it moves.
+    pub shape: u32
 }
 
 /// How one strain changed after a round.
@@ -287,7 +289,8 @@ fn loose_spot(mut rng: std.rand.Rng, units: [Unit], from: u64, x: f32, z: f32, w
         if a * a + b * b > 1.0 { continue }
         let px = clamp_f32(x + a * wide, -HALF_WIDTH + 0.5, HALF_WIDTH - 0.5)
         let pz = z + b * deep
-        let near: f32 = 1000000.0
+        // Only close neighbours count, so a squad's shape ignores the ones it does not touch.
+        let near: f32 = 2.5 * 2.5
         for i in from..units.len() {
             let dx = units[i].x - px
             let dz = units[i].z - pz
@@ -344,7 +347,7 @@ pub fn Game.place(mut g: Game, species: u64, goal: u64, x: f32, z: f32) -> u32 f
     g.money -= price
     let id = g.next_squad
     g.next_squad += 1
-    g.squads.push(Squad { id: id, species: species.to_u32(), goal: goal.to_u32(), x: x, z: z, price: price })
+    g.squads.push(Squad { id: id, species: species.to_u32(), goal: goal.to_u32(), x: x, z: z, price: price, shape: (std.rand.splitmix_mix(g.seed + id.to_u64() * 1000003) % 1000000).to_u32() })
     for i in 0..SQUAD_SIZE {
         let genes = g.strains[strain_index(species, goal)].pop[i]
         let u = new_unit(x, z, 0, body.to_u32(), id, express(body, genes))
@@ -355,32 +358,42 @@ pub fn Game.place(mut g: Game, species: u64, goal: u64, x: f32, z: f32) -> u32 f
     id
 }
 
-pub fn Game.can_shift(g: Game, id: u32, x: f32, z: f32) -> bool {
-    g.phase == .Placing && on_field(x, z) && !g.crowded(id, x, z)
-}
-
 /// Moves a squad that is already placed.
 pub fn Game.shift(mut g: Game, id: u32, x: f32, z: f32) -> bool {
-    if !g.can_shift(id, x, z) { return false }
+    if g.phase != .Placing || !on_field(x, z) || g.crowded(id, x, z) { return false }
     for i in 0..g.squads.len() {
         if g.squads[i].id != id { continue }
-        g.squads[i].x = x
-        g.squads[i].z = z
+        // It goes to the end of the list, so it fits in around the others and they stay put.
+        let q = g.squads[i]
+        g.squads = [s for s in g.squads if s.id != id]
+        q.x = x
+        q.z = z
+        g.squads.push(q)
         g.arrange()
         return true
     }
     false
 }
 
-/// Scatters every squad around its centre. Each spot gets its own loose shape, and overlapping
-/// squads fill the gaps between each other. It depends only on the squads and where they stand, so
-/// a hidden battle that places the same squads gets the same army.
+/// Gives a squad a chosen shape, so a hidden battle can copy the shown one.
+pub fn Game.reshape(mut g: Game, id: u32, shape: u32) -> bool {
+    if g.phase != .Placing { return false }
+    for i in 0..g.squads.len() {
+        if g.squads[i].id != id { continue }
+        g.squads[i].shape = shape
+        g.arrange()
+        return true
+    }
+    false
+}
+
+/// Scatters every squad around its centre in its own loose shape. Overlapping squads fill the gaps
+/// between each other. It depends only on the squads, their shapes, places and order.
 fn Game.arrange(mut g: Game) {
     let placed: Vec<Unit> = [u for u in g.units if u.team == 1]
     let from = placed.len()
     for q in g.squads {
-        let spot = ((q.x + 100.0) * 64.0).to_u64() * 1000003 + ((q.z + 100.0) * 64.0).to_u64()
-        let rng = std.rand.seeded(std.rand.splitmix_mix(g.seed + spot) + g.round.to_u64())
+        let rng = std.rand.seeded(q.shape.to_u64())
         let stretch = rng.range_f32(0.85, 1.18)
         for old in g.units {
             if old.team == 1 || old.squad != q.id { continue }

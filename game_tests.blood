@@ -432,16 +432,32 @@ test "overlapping squads mix, and one can be moved or removed" {
     assert g.alive(0) == 20
 }
 
-test "a squad's shape depends on where it stands, and repeats there" {
-    let one = Game.new(2)
-    let two = Game.new(2)
-    one.place(0, 3, 0.0, 14.0)?
-    let id = two.place(1, 3, 9.0, 14.0)?
-    two.place(0, 3, 0.0, 14.0)?
-    two.remove(id)
-    let n = one.units.len() - 1
-    assert one.units[n].x == two.units[n].x && one.units[n].z == two.units[n].z
-    let other = Game.new(2)
-    other.place(0, 3, 5.0, 14.0)?
-    assert (other.units[n].x - 5.0 - one.units[n].x).abs() > 0.001
+test "a squad keeps its shape when it moves, and no two are alike" {
+    let g = Game.new(2)
+    let a = g.place(0, 3, -15.0, 14.0)?
+    let b = g.place(0, 3, 0.0, 14.0)?
+    let first = g.units.len() - 40
+    let x = g.units[first].x
+    assert (g.units[first + 20].x - 15.0 - x).abs() > 0.001
+    let still = g.units[first + 20].x
+    assert g.shift(a, 15.0, 20.0)
+    // The moved squad is now last, and the other has not stirred.
+    assert g.units[first].x == still
+    assert (g.units[first + 20].x - 30.0 - x).abs() < 0.001
+    assert g.shift(b, 5.0, 20.0)
+}
+
+test "a copy with the same shapes has the same army" {
+    let g = Game.new(2)
+    let a = g.place(0, 3, 0.0, 14.0)?
+    g.place(1, 3, 3.0, 14.0)?
+    g.place(3, 3, 6.0, 16.0)?
+    g.remove(a)
+    let copy = Game.new(2)
+    for q in g.squads {
+        let id = copy.place(q.species.to_u64(), q.goal.to_u64(), q.x, q.z)?
+        assert copy.reshape(id, q.shape)
+    }
+    assert copy.units.len() == g.units.len()
+    for i in 0..g.units.len() { assert copy.units[i].x == g.units[i].x && copy.units[i].z == g.units[i].z }
 }

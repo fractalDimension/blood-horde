@@ -103,8 +103,11 @@ const readInfo = () => {
 const readUnits = () => { const n = blood.bh_units(game, buf, bufLen); return floats(n * FIELDS).slice(); };
 const readGenes = () => { const n = blood.bh_genes(game, buf, bufLen); return floats(n * 5).slice(); };
 const readSquads = () => {
-  const n = blood.bh_squads(game, buf, bufLen), f = floats(n * 6);
-  return Array.from({ length: n }, (_, i) => ({ id: f[i * 6], species: f[i * 6 + 1], x: f[i * 6 + 2], z: f[i * 6 + 3], price: f[i * 6 + 4], goal: f[i * 6 + 5] }));
+  const n = blood.bh_squads(game, buf, bufLen), f = floats(n * 7);
+  return Array.from({ length: n }, (_, i) => {
+    const [id, species, x, z, price, goal, shape] = f.subarray(i * 7);
+    return { id, species, x, z, price, goal, shape };
+  });
 };
 const readStrain = (species, goal) => {
   blood.bh_strain(game, species, goal, buf, 12);
@@ -336,6 +339,18 @@ const meshes = MODELS.map(parts => {
   scene.add(m);
   return m;
 });
+// See-through copies of the player's models, for a squad that is being dragged.
+const phantoms = meshes.slice(0, PLAYER_TYPES).map(mesh => {
+  const geo = mesh.geometry.clone();
+  geo.setAttribute('aGenes', new THREE.InstancedBufferAttribute(new Float32Array(20 * 4), 4));
+  geo.setAttribute('aAgility', new THREE.InstancedBufferAttribute(new Float32Array(20), 1));
+  const m = new THREE.InstancedMesh(geo, shaped(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, transparent: true, opacity: 0.55 })), 20);
+  m.setColorAt(0, new THREE.Color());
+  m.frustumCulled = false;
+  m.count = 0;
+  scene.add(m);
+  return m;
+});
 const shots = new THREE.InstancedMesh(box(0.12, 0.12, 1.1), new THREE.MeshBasicMaterial(), 400);
 shots.setColorAt(0, new THREE.Color());
 shots.frustumCulled = false;
@@ -406,7 +421,7 @@ readArmies();
 const dummy = new THREE.Object3D(), a = new THREE.Vector3(), b = new THREE.Vector3();
 
 function drawUnits(dt) {
-  const counts = new Array(KINDS.length).fill(0), n = units.length / FIELDS;
+  const all = [...meshes, ...phantoms], counts = all.map(() => 0), held = drag?.moving ? drag.squad.id : 0, n = units.length / FIELDS;
   for (let i = 0; i < n; i++) {
     const o = i * FIELDS, x = units[o], z = units[o + 1], health = units[o + 2], team = units[o + 3], kind = units[o + 4], ready = units[o + 7], size = units[o + 8];
     const look = looks[i] ??= { angle: team ? 0 : Math.PI, dead: 0, x, z, walk: i };
@@ -425,7 +440,7 @@ function drawUnits(dt) {
     dummy.rotation.set(-fall * Math.PI / 2, look.angle, 0, 'YXZ');
     dummy.scale.setScalar(size);
     dummy.updateMatrix();
-    const mesh = meshes[kind], k = counts[kind]++;
+    const which = held && !team && units[o + 5] === held ? KINDS.length + kind : kind, mesh = all[which], k = counts[which]++;
     mesh.setMatrixAt(k, dummy.matrix);
     const g = i * 5;
     mesh.geometry.attributes.aGenes.setXYZW(k, genes[g], genes[g + 1], genes[g + 2], genes[g + 3]);
@@ -433,7 +448,7 @@ function drawUnits(dt) {
     // Wounded units darken.
     mesh.setColorAt(k, tint.set(team ? KINDS[kind].color : squadColors.get(units[o + 5])).multiplyScalar((0.35 + 0.65 * health) * (lit && units[o + 5] !== lit && !team ? 0.35 : 1)));
   }
-  meshes.forEach((m, k) => {
+  all.forEach((m, k) => {
     m.count = counts[k];
     m.instanceMatrix.needsUpdate = true;
     m.instanceColor.needsUpdate = true;
@@ -459,7 +474,7 @@ function drawUnits(dt) {
 
 // Before the round, a label floats over every squad and every enemy group. A squad's label is on a
 // pole standing at its centre, and is also the handle for picking it up.
-let labels = [], lit = 0;
+let labels = [], lit = 0, drag = null;
 function readLabels() {
   labels = [];
   if (info.phase === PLACING) {
@@ -501,7 +516,7 @@ function readLabels() {
       });
       // The keyboard has no pointer events; its click has no detail.
       el.addEventListener('click', e => { if (e.detail === 0) takeBack(s); });
-      labels.push({ el, x: s.x, z: s.z, y: groups.get(`0 ${s.id}`).y });
+      labels.push({ el, id: s.id, x: s.x, z: s.z, y: groups.get(`0 ${s.id}`).y });
     }
   }
   $('labels').replaceChildren(...labels.map(l => l.el));
@@ -782,31 +797,34 @@ function takeBack(s) {
   showGhost();
 }
 // A squad's label is its handle: click to take the squad back, drag to move it.
-let drag = null;
 addEventListener('pointermove', e => {
   if (!drag || (!drag.moving && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6)) return;
   drag.moving = true;
   const p = fieldPoint(e);
   if (!p) return;
   const at = { x: p.x + drag.dx, z: p.z + drag.dz };
-  drag.at = at;
-  drag.ok = !!blood.bh_can_move(game, drag.squad.id, at.x, at.z);
+  // The squad really moves as it is dragged, so what you see is where each unit will stand. Over a
+  // spot it cannot take, it waits at the last good one.
+  const ok = blood.bh_move(game, drag.squad.id, at.x, at.z);
+  if (ok) {
+    readArmies();
+    Object.assign(labels.find(l => l.id === drag.squad.id), at);
+  }
   ghost.visible = true;
   ghost.position.set(at.x, 0.06, at.z);
-  ghost.material.color.set(drag.ok ? 0xf5b83d : 0xc0202f);
+  ghost.material.color.set(ok ? 0xf5b83d : 0xc0202f);
 });
 const drop = e => {
   if (!drag) return;
-  const { squad, moving, at, ok } = drag;
+  const { squad, moving } = drag;
   drag = null;
   lit = 0;
-  if (e.type === 'pointercancel') return showGhost();
-  if (!moving) return takeBack(squad);
-  if (ok && blood.bh_move(game, squad.id, at.x, at.z)) {
-    say(`${roster[squad.species].name} moved.`);
-    readArmies();
-    refresh();
-  } else say('That squad cannot stand there.');
+  const cancelled = e.type === 'pointercancel';
+  if (!moving) return cancelled ? showGhost() : takeBack(squad);
+  if (cancelled) blood.bh_move(game, squad.id, squad.x, squad.z);
+  else say(`${roster[squad.species].name} moved.`);
+  readArmies();
+  refresh();
   pointer = null;
   showGhost();
 };

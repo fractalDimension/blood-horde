@@ -56,10 +56,10 @@ pub fn web_move(h: u64, id: u32, x: f32, z: f32) -> bool {
     std.hot.try_with_box_mut<Game, bool>(h, { mut g => g.shift(id, x, z) }) ?? false
 }
 
-/// Whether `bh_move` would work here.
-@export("bh_can_move")
-pub fn web_can_move(h: u64, id: u32, x: f32, z: f32) -> bool {
-    std.hot.try_with_box<Game, bool>(h, { g => g.can_shift(id, x, z) }) ?? false
+/// Gives a placed squad the shape another copy of it has, from `bh_squads`.
+@export("bh_reshape")
+pub fn web_reshape(h: u64, id: u32, shape: u32) -> bool {
+    std.hot.try_with_box_mut<Game, bool>(h, { mut g => g.reshape(id, shape) }) ?? false
 }
 
 /// How hard one type hits another: above 1 is strong, below 1 is weak.
@@ -152,7 +152,7 @@ fn write_units(g: Game, mut out: [f32]) -> u32 {
     n.to_u32()
 }
 
-/// Writes 6 numbers per squad: id, species, x, z, price, goal. Returns how many squads.
+/// Writes 7 numbers per squad: id, species, x, z, price, goal, shape. Returns how many squads.
 @export("bh_squads")
 pub fn web_squads(h: u64, mut out: [f32]) -> u32 {
     let .Some(g) = std.hot.try_box_take<Game>(h) else { return 0 }
@@ -162,17 +162,18 @@ pub fn web_squads(h: u64, mut out: [f32]) -> u32 {
 }
 
 fn write_squads(g: Game, mut out: [f32]) -> u32 {
-    let room = out.len() / 6
+    let room = out.len() / 7
     let n = if g.squads.len() < room { g.squads.len() } else { room }
     for i in 0..n {
         let s = g.squads[i]
-        let o = i * 6
+        let o = i * 7
         out[o] = s.id.to_f32()
         out[o + 1] = s.species.to_f32()
         out[o + 2] = s.x
         out[o + 3] = s.z
         out[o + 4] = s.price.to_f32()
         out[o + 5] = s.goal.to_f32()
+        out[o + 6] = s.shape.to_f32()
     }
     n.to_u32()
 }

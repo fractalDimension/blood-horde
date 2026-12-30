@@ -2,5 +2,5 @@ Package {
     name: "blood_horde"
     version: "0.1.0"
     entry: "blood_horde.main"
-    ffi: Ffi { symbols: ["bh_new", "bh_free", "bh_place", "bh_quote", "bh_remove", "bh_move", "bh_can_move", "bh_edge", "bh_start", "bh_step", "bh_next", "bh_info", "bh_units", "bh_squads", "bh_type", "bh_strain", "bh_changes", "bh_save", "bh_load", "bh_trial", "bh_add_trial", "bh_evolve", "bh_genes", "bh_timeline", "bh_species", "bh_can_split", "bh_split", "bh_keep"] }
+    ffi: Ffi { symbols: ["bh_new", "bh_free", "bh_place", "bh_quote", "bh_remove", "bh_move", "bh_reshape", "bh_edge", "bh_start", "bh_step", "bh_next", "bh_info", "bh_units", "bh_squads", "bh_type", "bh_strain", "bh_changes", "bh_save", "bh_load", "bh_trial", "bh_add_trial", "bh_evolve", "bh_genes", "bh_timeline", "bh_species", "bh_can_split", "bh_split", "bh_keep"] }
 }
