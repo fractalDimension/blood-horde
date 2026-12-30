@@ -590,7 +590,7 @@ function resize() {
   // Keep the player's own camera angle unless the screen was turned.
   if (wide === lastWide) return;
   lastWide = wide;
-  camera.position.set(0, 44 * back, 3 + 52 * back);
+  camera.position.set(0, 54 * back, 3 + 56 * back);
   controls.maxDistance = 130 * back;
   scene.fog.near = 80 * back;
   scene.fog.far = 190 * back;
