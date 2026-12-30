@@ -1,0 +1,50 @@
+:root { color-scheme: dark; --blood: #a3172a; --deep: #2b0a12; --bone: #f3e6cc; --gold: #f5b83d; --ours: #7cc7f0; }
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { margin: 0; overflow: hidden; background: #6d1322; color: var(--bone); font: 500 18px/1.35 Grenze, Georgia, serif; display: flex; flex-direction: column; }
+h1, h2, p { margin: 0; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+header { position: relative; pointer-events: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 22px; padding: 12px 20px; text-shadow: 0 2px 6px #2b0a12; }
+h1 { font: 700 34px/1 "Grenze Gotisch", Grenze, serif; }
+#round { font-size: 22px; font-weight: 700; color: var(--gold); }
+.count { margin-inline-start: auto; display: flex; gap: 18px; }
+.count b { font-size: 24px; font-variant-numeric: tabular-nums; }
+.ours b { color: var(--ours); }
+.theirs b { color: #ff9a8f; }
+#message { position: relative; pointer-events: none; align-self: center; margin: 4px 16px; padding: 6px 16px; border-radius: 6px; background: #2b0a12d9; text-align: center; }
+#message:empty { display: none; }
+#result { position: absolute; inset: 24% 16px auto; margin: auto; width: min(420px, calc(100% - 32px)); padding: 22px 26px 26px; text-align: center; background: var(--deep); border-radius: 10px; box-shadow: 0 18px 60px #000a; }
+#verdict { font: 700 54px/1 "Grenze Gotisch", Grenze, serif; }
+#summary { margin: 10px 0 18px; }
+footer { position: relative; margin-top: auto; display: flex; gap: 16px; align-items: stretch; padding: 14px 20px; background: linear-gradient(#2b0a1200, #2b0a12e6 30%); }
+#money { display: flex; flex-direction: column; justify-content: center; width: 104px; flex: none; }
+#money b { font-size: 44px; line-height: 1; color: var(--gold); font-variant-numeric: tabular-nums; }
+#roster { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 210px)); justify-content: center; gap: 10px; }
+button { font: 700 18px/1.2 Grenze, Georgia, serif; color: var(--bone); background: #54202b; border: 2px solid transparent; border-radius: 8px; padding: 8px 14px; min-height: 44px; cursor: pointer; }
+button:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+button:disabled { opacity: .45; cursor: default; }
+.unit { text-align: start; background: #431420; }
+.unit[aria-checked=true] { border-color: var(--gold); background: #64202e; }
+.unit .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 20px; }
+.unit .top i { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.unit .top b { flex: 1; }
+.unit .price { color: var(--gold); }
+.unit dl { margin: 6px 0 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; align-items: center; font-size: 15px; font-weight: 500; }
+.unit dd { margin: 0; height: 6px; border-radius: 3px; background: #2b0a12; overflow: hidden; }
+.unit dd span { display: block; height: 100%; background: var(--bone); }
+#actions { display: flex; flex-direction: column; justify-content: center; gap: 8px; width: 140px; flex: none; }
+.go { background: var(--gold); color: #2b0a12; }
+@media (max-width: 760px) {
+  h1 { font-size: 26px; }
+  header { padding: 10px 14px; gap: 2px 14px; }
+  footer { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+  #money { flex-direction: row; align-items: baseline; justify-content: start; gap: 8px; width: auto; flex: 1; }
+  #money b { font-size: 32px; }
+  #actions { width: auto; }
+  #roster { order: 3; flex: 1 0 100%; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .unit { padding: 6px 8px; }
+  .unit .top { flex-wrap: wrap; font-size: 16px; gap: 0 6px; }
+  .unit .top b { flex: 1 0 100%; order: -1; }
+  .unit dl { display: none; }
+}

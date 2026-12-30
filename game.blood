@@ -1,0 +1,275 @@
+namespace blood_horde
+
+/// Half the field's width, and the depth of each side's half, in metres.
+pub const HALF_WIDTH: f32 = 30.0
+pub const DEPTH: f32 = 36.0
+/// Empty strip on each side of the middle line where nobody may start.
+pub const NO_MANS_LAND: f32 = 4.0
+
+/// Money for every round. It never carries over.
+pub const BUDGET: u32 = 1000
+
+/// Most enemies in one wave, so late rounds get tougher units rather than a slower page.
+pub const MAX_ENEMIES: u64 = 400
+
+@derive(Copy, Eq)
+pub enum Phase {
+    Placing
+    Fighting
+    Won
+    Lost
+    Draw
+}
+
+@derive(Copy)
+pub struct Unit {
+    pub x: f32
+    pub z: f32
+    pub hp: f32
+    /// Seconds until it can hit again.
+    pub wait: f32
+    /// 0 is the player, 1 is the enemy.
+    pub team: u32
+    pub kind: u32
+    /// Squad id for the player's units, 0 for enemies.
+    pub squad: u32
+    /// Index of the unit it is fighting; its own index when it has none.
+    pub target: u32
+    pub stats: Stats
+}
+
+@derive(Copy)
+pub struct Squad {
+    pub id: u32
+    pub kind: u32
+    pub x: f32
+    pub z: f32
+    pub price: u32
+}
+
+pub struct Game {
+    pub seed: u64
+    pub round: u32
+    pub money: u32
+    pub phase: Phase
+    pub next_squad: u32
+    pub squads: Vec<Squad>
+    pub units: Vec<Unit>
+}
+
+@derive(Copy, Eq)
+pub enum PlaceError {
+    NotPlacing
+    UnknownType
+    OffField
+    TooClose
+    TooExpensive
+}
+
+pub fn Game.new(seed: u64) -> Game {
+    let g = Game { seed: seed, round: 1, money: BUDGET, phase: .Placing, next_squad: 1, squads: [], units: [] }
+    g.begin_round()
+    g
+}
+
+/// Clears the field, refills the money and lines up this round's enemies.
+pub fn Game.begin_round(mut g: Game) {
+    g.money = BUDGET
+    g.phase = .Placing
+    g.squads.clear()
+    g.units.clear()
+    add_wave(mut g.units, g.seed, g.round)
+}
+
+pub fn new_unit(x: f32, z: f32, team: u32, kind: u32, squad: u32, stats: Stats) -> Unit {
+    Unit { x: x, z: z, hp: stats.hp, wait: 0.0, team: team, kind: kind, squad: squad, target: 0, stats: stats }
+}
+
+/// Enemies in a round. Odd rounds bring more of them; even rounds make each one hit harder.
+pub fn wave_count(round: u32) -> u64 {
+    let n = uncapped_count(round)
+    if n > MAX_ENEMIES { MAX_ENEMIES } else { n }
+}
+
+fn uncapped_count(round: u32) -> u64 { 26 + ((round + 1) / 2).to_u64() * 14 }
+
+/// Enemies that no longer fit in the wave turn into extra damage, so late odd rounds still harden.
+pub fn wave_damage(round: u32) -> f32 {
+    let extra = (uncapped_count(round) - wave_count(round)).to_f32() * 0.01
+    1.0 + (round / 2).to_f32() * 0.15 + extra
+}
+
+pub fn wave_hp(round: u32) -> f32 { 1.0 + (round / 2).to_f32() * 0.08 }
+
+/// Adds the enemies for `round`. The same seed and round always give the same wave, so a lost
+/// round can be tried again against the same army.
+pub fn add_wave(mut units: Vec<Unit>, seed: u64, round: u32) {
+    let rng = std.rand.seeded(seed + round.to_u64() * 7919)
+    let n = wave_count(round)
+    let columns: u64 = 20
+    for i in 0..n {
+        let roll = rng.below(100)
+        let kind: u64 = if round >= 5 && roll < 12 { 6 } else if round >= 3 && roll < 38 { 5 } else { 4 }
+        let s = base_stats(kind)
+        s.hp = s.hp * wave_hp(round)
+        s.damage = s.damage * wave_damage(round)
+        let col = (i % columns).to_f32()
+        let row = (i / columns).to_f32()
+        let x = (col - 9.5) * 2.6 + rng.range_f32(-0.4, 0.4)
+        let z = -(NO_MANS_LAND + 4.0 + row * 1.4) + rng.range_f32(-0.3, 0.3)
+        units.push(new_unit(x, z, 1, kind.to_u32(), 0, s))
+    }
+}
+
+pub const SQUAD_HALF_WIDTH: f32 = 3.6
+pub const SQUAD_HALF_DEPTH: f32 = 2.8
+
+/// The price of placing a squad here, or why it is not allowed.
+pub fn Game.quote(g: Game, kind: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
+    if g.phase != .Placing { fail .NotPlacing }
+    if kind >= PLAYER_TYPES { fail .UnknownType }
+    let inside = x.abs() <= HALF_WIDTH - SQUAD_HALF_WIDTH && z >= NO_MANS_LAND + SQUAD_HALF_DEPTH && z <= DEPTH - SQUAD_HALF_DEPTH
+    // Written as "not inside" so a NaN position is refused too.
+    if !inside { fail .OffField }
+    for s in g.squads {
+        if (s.x - x).abs() < SQUAD_HALF_WIDTH * 2.0 && (s.z - z).abs() < SQUAD_HALF_DEPTH * 2.0 { fail .TooClose }
+    }
+    let price = squad_price(base_stats(kind))
+    if price > g.money { fail .TooExpensive }
+    price
+}
+
+/// Buys a squad centred on (x, z) and returns its id.
+pub fn Game.place(mut g: Game, kind: u64, x: f32, z: f32) -> u32 fails { PlaceError } {
+    let price = g.quote(kind, x, z)?
+    let stats = base_stats(kind)
+    g.money -= price
+    let id = g.next_squad
+    g.next_squad += 1
+    g.squads.push(Squad { id: id, kind: kind.to_u32(), x: x, z: z, price: price })
+    for i in 0..SQUAD_SIZE {
+        let ux = x + ((i % 5).to_f32() - 2.0) * 1.6
+        let uz = z + ((i / 5).to_f32() - 1.5) * 1.6
+        g.units.push(new_unit(ux, uz, 0, kind.to_u32(), id, stats))
+    }
+    id
+}
+
+/// Takes a squad off the field before the round and gives the money back.
+pub fn Game.remove(mut g: Game, id: u32) -> bool {
+    if g.phase != .Placing { return false }
+    let kept: Vec<Squad> = []
+    let found = false
+    for s in g.squads {
+        if s.id == id {
+            found = true
+            g.money += s.price
+        } else {
+            kept.push(s)
+        }
+    }
+    if !found { return false }
+    g.squads = kept
+    let units: Vec<Unit> = []
+    for u in g.units {
+        if u.team == 1 || u.squad != id { units.push(u) }
+    }
+    g.units = units
+    true
+}
+
+pub fn Game.start(mut g: Game) -> bool {
+    if g.phase != .Placing || g.squads.len() == 0 { return false }
+    g.phase = .Fighting
+    true
+}
+
+pub fn Game.alive(g: Game, team: u32) -> u32 {
+    let n: u32 = 0
+    for u in g.units {
+        if u.team == team && u.hp > 0.0 { n += 1 }
+    }
+    n
+}
+
+/// Advances the fight by `dt` seconds. Damage lands on everyone at once at the end of the step,
+/// so neither side gains from being earlier in the list.
+pub fn Game.step(mut g: Game, dt: f32) {
+    if g.phase != .Fighting { return }
+    let n = g.units.len()
+    let hurt: Vec<f32> = Vec.filled(n, 0.0)
+    let before = g.units.clone()
+    for i in 0..n {
+        let u = before[i]
+        if u.hp <= 0.0 { continue }
+        let best: f32 = 1000000000.0
+        let foe = n
+        let push_x: f32 = 0.0
+        let push_z: f32 = 0.0
+        for j in 0..n {
+            let o = before[j]
+            if o.hp <= 0.0 || j == i { continue }
+            let dx = o.x - u.x
+            let dz = o.z - u.z
+            let d2 = dx * dx + dz * dz
+            if o.team != u.team && d2 < best {
+                best = d2
+                foe = j
+            }
+            // Bodies that overlap push each other apart.
+            let gap = o.stats.size + u.stats.size
+            if d2 < gap * gap && d2 > 0.0001 {
+                let d = d2.sqrt()
+                let k = (gap - d) / d * 0.35
+                push_x -= dx * k
+                push_z -= dz * k
+            }
+        }
+        u.wait = if u.wait > dt { u.wait - dt } else { 0.0 }
+        if foe < n {
+            let o = before[foe]
+            u.target = foe.to_u32()
+            let d = best.sqrt()
+            let reach = u.stats.range + u.stats.size + o.stats.size
+            if d > reach {
+                let k = u.stats.speed * dt / d
+                u.x += (o.x - u.x) * k
+                u.z += (o.z - u.z) * k
+            } else if u.wait <= 0.0 {
+                hurt[foe] = hurt[foe] + u.stats.damage
+                u.wait = 1.0 / u.stats.rate
+            }
+        } else {
+            u.target = i.to_u32()
+        }
+        u.x = clamp_f32(u.x + push_x, -HALF_WIDTH, HALF_WIDTH)
+        u.z = clamp_f32(u.z + push_z, -DEPTH, DEPTH)
+        g.units[i] = u
+    }
+    for i in 0..n {
+        let u = g.units[i]
+        if u.hp > 0.0 {
+            u.hp = u.hp - hurt[i]
+            g.units[i] = u
+        }
+    }
+    let ours = g.alive(0)
+    let theirs = g.alive(1)
+    if ours == 0 && theirs == 0 {
+        g.phase = .Draw
+    } else if theirs == 0 {
+        g.phase = .Won
+    } else if ours == 0 {
+        g.phase = .Lost
+    }
+}
+
+fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+/// Leaves a finished round. A win moves on; anything else faces the same wave again.
+pub fn Game.next(mut g: Game) -> bool {
+    if g.phase == .Placing || g.phase == .Fighting { return false }
+    if g.phase == .Won { g.round += 1 }
+    g.begin_round()
+    true
+}

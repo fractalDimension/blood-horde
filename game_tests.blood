@@ -1,0 +1,122 @@
+namespace blood_horde
+
+fn fight(mut g: Game) -> u32 {
+    let steps: u32 = 0
+    while g.phase == .Fighting && steps < 18000 {
+        g.step(1.0 / 60.0)
+        steps += 1
+    }
+    steps
+}
+
+test "stronger stats cost more" {
+    let s = base_stats(0)
+    let base = squad_price(s)
+    let strong = s
+    strong.damage = s.damage * 1.5
+    let tough = s
+    tough.hp = s.hp * 1.5
+    let quick = s
+    quick.speed = s.speed * 1.5
+    let far = s
+    far.range = s.range + 5.0
+    assert squad_price(strong) > base
+    assert squad_price(tough) > base
+    assert squad_price(quick) > base
+    assert squad_price(far) > base
+}
+
+test "placing spends money and removing refunds it" {
+    let g = Game.new(1)
+    let enemies = g.units.len()
+    let id = g.place(0, 0.0, 12.0)?
+    assert g.money == BUDGET - squad_price(base_stats(0))
+    assert g.alive(0) == 20
+    assert g.remove(id)
+    assert !g.remove(id)
+    assert g.money == BUDGET
+    assert g.units.len() == enemies
+}
+
+test "bad placements are refused and cost nothing" {
+    let g = Game.new(1)
+    assert (try g.place(0, 0.0, -10.0)) is .Err(PlaceError.OffField)
+    assert (try g.place(0, 29.0, 12.0)) is .Err(PlaceError.OffField)
+    assert (try g.place(9, 0.0, 12.0)) is .Err(PlaceError.UnknownType)
+    assert (try g.place(0, 0.0, 0.0 / 0.0)) is .Err(PlaceError.OffField)
+    assert g.money == BUDGET
+    g.place(0, 0.0, 12.0)?
+    assert (try g.place(0, 1.0, 12.0)) is .Err(PlaceError.TooClose)
+    assert g.squads.len() == 1
+}
+
+test "the budget runs out" {
+    let g = Game.new(1)
+    g.place(2, -20.0, 12.0)?
+    g.place(2, -10.0, 12.0)?
+    g.place(2, 0.0, 12.0)?
+    assert (try g.place(2, 10.0, 12.0)) is .Err(PlaceError.TooExpensive)
+}
+
+test "a round needs a squad and then locks placement" {
+    let g = Game.new(1)
+    assert !g.start()
+    let id = g.place(0, 0.0, 12.0)?
+    assert g.start()
+    assert !g.start()
+    assert !g.remove(id)
+    assert !g.next()
+    assert (try g.place(0, 10.0, 12.0)) is .Err(PlaceError.NotPlacing)
+}
+
+test "a fight always ends with one side gone" {
+    for seed in 1..5 {
+        let g = Game.new(seed)
+        g.round = seed.to_u32() * 3
+        g.begin_round()
+        g.place(3, 0.0, 20.0)?
+        g.place(0, 0.0, 10.0)?
+        assert g.start()
+        assert fight(mut g) < 18000
+        assert g.phase != .Fighting
+        assert g.alive(0) == 0 || g.alive(1) == 0
+    }
+}
+
+test "winning moves on, losing repeats the same wave, money resets" {
+    let g = Game.new(3)
+    let first_x = g.units[0].x
+    g.place(3, 0.0, 12.0)?
+    g.start()
+    g.phase = .Lost
+    assert g.next()
+    assert g.round == 1
+    assert g.units[0].x == first_x
+    assert g.money == BUDGET
+    assert g.squads.len() == 0
+    g.phase = .Won
+    assert g.next()
+    assert g.round == 2
+    assert g.money == BUDGET
+}
+
+test "waves never get easier" {
+    for r in 1..60 {
+        let round = r.to_u32()
+        assert wave_count(round + 1) >= wave_count(round)
+        assert wave_damage(round + 1) >= wave_damage(round)
+        assert wave_count(round + 1) <= MAX_ENEMIES
+        assert wave_count(round + 1) > wave_count(round) || wave_damage(round + 1) > wave_damage(round)
+    }
+}
+
+test "equal armies trade evenly" {
+    let g = Game.new(1)
+    g.units.clear()
+    let s = base_stats(0)
+    g.units.push(new_unit(0.0, 5.0, 0, 0, 1, s))
+    g.units.push(new_unit(0.0, -5.0, 1, 0, 0, s))
+    g.phase = .Fighting
+    fight(mut g)
+    assert g.phase == .Draw
+}

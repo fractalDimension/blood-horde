@@ -1,13 +1,20 @@
 namespace blood_horde
 
-pub fn greet() -> str {
-    "hello from blood_horde\n"
+pub fn type_name(kind: u64) -> str {
+    match kind {
+        0 => "Grunt",
+        1 => "Runner",
+        2 => "Brute",
+        3 => "Archer",
+        4 => "Raider",
+        5 => "Spitter",
+        _ => "Ogre",
+    }
 }
 
+/// Prints what each squad costs. The game itself is the web page in `web/`.
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
-}
-
-test "greets" {
-    assert greet() == "hello from blood_horde\n"
+    for kind in 0..PLAYER_TYPES {
+        std.sys.Stdio.write_out("${type_name(kind)}: ${squad_price(base_stats(kind))}\n")?
+    }
 }

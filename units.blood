@@ -1,0 +1,55 @@
+namespace blood_horde
+
+/// What one unit can do. Every unit carries its own copy, so units of one type can differ later.
+@derive(Copy)
+pub struct Stats {
+    pub hp: f32
+    /// Damage per hit.
+    pub damage: f32
+    /// Hits per second.
+    pub rate: f32
+    /// Gap between two bodies at which it can hit, in metres.
+    pub range: f32
+    /// Metres per second.
+    pub speed: f32
+    /// Body radius in metres.
+    pub size: f32
+}
+
+/// Units bought together as one squad.
+pub const SQUAD_SIZE: u64 = 20
+
+/// Player types are 0..4 and enemy types are 4..7.
+pub const PLAYER_TYPES: u64 = 4
+pub const ALL_TYPES: u64 = 7
+
+pub fn base_stats(kind: u64) -> Stats {
+    match kind {
+        // Grunt: average at everything.
+        0 => Stats { hp: 100.0, damage: 10.0, rate: 1.0, range: 0.4, speed: 4.0, size: 0.5 },
+        // Runner: quick and fragile.
+        1 => Stats { hp: 60.0, damage: 7.0, rate: 1.6, range: 0.4, speed: 8.0, size: 0.4 },
+        // Brute: slow, tough, heavy hits.
+        2 => Stats { hp: 260.0, damage: 24.0, rate: 0.7, range: 0.6, speed: 2.6, size: 0.8 },
+        // Archer: hits from far away, dies quickly.
+        3 => Stats { hp: 45.0, damage: 9.0, rate: 0.8, range: 14.0, speed: 3.6, size: 0.42 },
+        // Raider, Spitter and Ogre: the enemy.
+        4 => Stats { hp: 85.0, damage: 9.0, rate: 1.0, range: 0.4, speed: 4.2, size: 0.5 },
+        5 => Stats { hp: 45.0, damage: 8.0, rate: 0.7, range: 11.0, speed: 3.4, size: 0.45 },
+        _ => Stats { hp: 420.0, damage: 30.0, rate: 0.6, range: 0.8, speed: 2.4, size: 1.1 },
+    }
+}
+
+/// How much a unit is worth in a fight. Toughness times damage per second is what wins an even
+/// melee, so its square root is the base; reach and speed add to it.
+pub fn power(s: Stats) -> f32 {
+    let melee = (s.hp * s.damage * s.rate).sqrt()
+    melee * (1.0 + s.range * 0.05) * (0.8 + s.speed * 0.05)
+}
+
+/// Price of a whole squad, rounded to the nearest 5. It only reads stats, so a type whose stats
+/// change is repriced without a table to maintain.
+pub fn squad_price(s: Stats) -> u32 {
+    // About 5 coins per point of power for all 20 units together.
+    (power(s) + 0.5).to_u32() * 5
+}
